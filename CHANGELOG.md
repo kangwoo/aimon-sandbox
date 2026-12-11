@@ -6,6 +6,12 @@ behaviour; each such release lists what to change under "Upgrading".
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-11
+
+Requires **aimon-core 0.3.4** and **OpenSandbox 1.2.0**, and Java 17 — unchanged from 0.1.1. Read "Upgrading" below:
+a custom store must persist the new record fields, and dropping `sharedVolume` is data loss once a profile mounts a
+workspace volume.
+
 ### Added
 
 - **Workspace volumes.** A profile's `persistentRoot` mounts the workspace's volume read-write at the root
