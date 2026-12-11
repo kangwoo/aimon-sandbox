@@ -16,6 +16,7 @@ public final class WorkspaceScan {
     private final TenantId tenant;
     private final WorkspaceOwner owner;
     private final WorkspaceOrigin origin;
+    private final String externalRef;
     private final Instant lastActivityBefore;
     private final Instant stateSinceBefore;
     private final SandboxWorkspaceId afterId;
@@ -28,6 +29,7 @@ public final class WorkspaceScan {
         this.tenant = builder.tenant;
         this.owner = builder.owner;
         this.origin = builder.origin;
+        this.externalRef = builder.externalRef;
         this.lastActivityBefore = builder.lastActivityBefore;
         this.stateSinceBefore = builder.stateSinceBefore;
         this.afterId = builder.afterId;
@@ -60,6 +62,9 @@ public final class WorkspaceScan {
         if (origin != null && origin != record.origin()) {
             return false;
         }
+        if (externalRef != null && !externalRef.equals(record.externalRef().orElse(null))) {
+            return false;
+        }
         if (lastActivityBefore != null && !record.lastActivityAt().isBefore(lastActivityBefore)) {
             return false;
         }
@@ -85,6 +90,16 @@ public final class WorkspaceScan {
     /** @return the origin to include */
     public Optional<WorkspaceOrigin> origin() {
         return Optional.ofNullable(origin);
+    }
+
+    /**
+     * A filter a store may ignore — the caller checks every record against {@link #matches} again — but should apply,
+     * with an index, once it holds many managed records: {@code create} with a reference scans by it.
+     *
+     * @return include only records with this host reference
+     */
+    public Optional<String> externalRef() {
+        return Optional.ofNullable(externalRef);
     }
 
     /** @return include only records whose {@code lastActivityAt} is before this */
@@ -113,7 +128,7 @@ public final class WorkspaceScan {
      * @return the query for the next page
      */
     public WorkspaceScan next(SandboxWorkspaceId lastId) {
-        return new Builder().states(states).tenant(tenant).owner(owner).origin(origin)
+        return new Builder().states(states).tenant(tenant).owner(owner).origin(origin).externalRef(externalRef)
                 .lastActivityBefore(lastActivityBefore).stateSinceBefore(stateSinceBefore).afterId(lastId).limit(limit)
                 .build();
     }
@@ -124,6 +139,7 @@ public final class WorkspaceScan {
         private TenantId tenant;
         private WorkspaceOwner owner;
         private WorkspaceOrigin origin;
+        private String externalRef;
         private Instant lastActivityBefore;
         private Instant stateSinceBefore;
         private SandboxWorkspaceId afterId;
@@ -149,6 +165,11 @@ public final class WorkspaceScan {
 
         public Builder origin(WorkspaceOrigin origin) {
             this.origin = origin;
+            return this;
+        }
+
+        public Builder externalRef(String externalRef) {
+            this.externalRef = externalRef;
             return this;
         }
 

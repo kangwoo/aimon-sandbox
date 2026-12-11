@@ -402,4 +402,75 @@ class SandboxAdministrationTest {
                     });
         }
     }
+
+    @Test
+    @DisplayName("the operator retries a failed create on behalf of, as the owner, and is recorded on PROVISIONED")
+    void provisionRetriesAFailedCreateOnBehalfOf() {
+        harness.faults.injectOnce(at.aimon.sandbox.testkit.FaultInjectingSandboxProvider.Operation.CREATE,
+                at.aimon.sandbox.testkit.FaultInjectingSandboxProvider.Fault
+                        .fail(at.aimon.sandbox.provider.SandboxProviderException.Kind.TRANSIENT));
+        final SandboxWorkspaceId failed = org.assertj.core.api.Assertions
+                .catchThrowableOfType(at.aimon.sandbox.workspace.WorkspaceProvisioningException.class,
+                        () -> admin().create(CreateWorkspace.named("for alice"), ALICE, OPERATOR))
+                .workspaceId();
+        assertThatThrownBy(() -> admin().provision(failed, OPERATOR)).as("the recorded failure's backoff holds")
+                .isInstanceOf(at.aimon.sandbox.workspace.WorkspaceProvisioningException.class)
+                .hasMessageContaining("next attempt");
+
+        harness.clock.advance(java.time.Duration.ofMinutes(2));
+        final WorkspaceView provisioned = admin().provision(failed, OPERATOR);
+
+        assertThat(provisioned.slot("primary").orElseThrow().state()).isEqualTo(SlotState.RUNNING);
+        assertThat(provisioned.owner()).isEqualTo(WorkspaceOwner.of(TenantId.of("t1"), ALICE));
+        assertThat(events(SandboxEvent.Type.PROVISIONED)).singleElement()
+                .satisfies(e -> assertThat(e.actor()).contains("SERVICE:ops-console"));
+        assertThatThrownBy(() -> admin().provision(SandboxWorkspaceId.of("wsm:none"), OPERATOR))
+                .isInstanceOf(SandboxUnavailableException.class);
+    }
+
+    @Test
+    @DisplayName("an owner's own create records the owner on PROVISIONED; a turn's provisioning records no actor")
+    void provisionedCarriesTheActorOfAManagementCallOnly() throws Exception {
+        create("alice's", ALICE);
+        bash(harness.mainTurn(SessionId.generate(), ALICE), "true");
+
+        assertThat(events(SandboxEvent.Type.PROVISIONED)).hasSize(2).satisfiesExactly(
+                e -> assertThat(e.actor()).contains("t1/USER:t1-alice"), e -> assertThat(e.actor()).isEmpty());
+    }
+
+    @Test
+    @DisplayName("several workspaces are read at once; an unknown id is absent")
+    void describeSeveral() {
+        final SandboxWorkspaceId alices = create("alice's", ALICE);
+        final SandboxWorkspaceId bobs = create("bob's", BOB);
+        final SandboxWorkspaceId unknown = SandboxWorkspaceId.of("wsm:00000000-0000-0000-0000-0000000000ff");
+
+        final java.util.Map<SandboxWorkspaceId, WorkspaceView> views = admin()
+                .workspaces(List.of(bobs, alices, unknown, alices));
+
+        assertThat(views.keySet())
+                .containsExactly(java.util.stream.Stream.of(alices, bobs).sorted().toArray(SandboxWorkspaceId[]::new));
+        assertThat(views.get(bobs).name()).contains("bob's");
+        assertThat(harness.sandbox.workspaces().describe(List.of(alices, bobs), ALICE).keySet())
+                .as("the owner-facing read leaves out what the caller may not use").containsExactly(alices);
+        assertThatThrownBy(() -> admin().workspaces(
+                java.util.stream.IntStream.range(0, 501).mapToObj(i -> SandboxWorkspaceId.of("wsm:" + i)).toList()))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    @DisplayName("a store's findAll that returns more than was asked for cannot widen the answer")
+    void describeSeveralReChecksWhatTheStoreReturns() {
+        harness.close();
+        harness = harness(new DelegatingStore(new InMemorySandboxWorkspaceStore()) {
+            @Override
+            public List<SandboxWorkspace> findAll(java.util.Collection<SandboxWorkspaceId> ids) {
+                return delegate.scan(WorkspaceScan.builder().build());
+            }
+        });
+        final SandboxWorkspaceId alices = create("alice's", ALICE);
+        create("bob's", BOB);
+
+        assertThat(admin().workspaces(List.of(alices)).keySet()).containsExactly(alices);
+    }
 }

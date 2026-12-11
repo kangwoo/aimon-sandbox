@@ -39,8 +39,9 @@ sandbox uses is [`workspace-sandbox.md`](docs/design/workspace-sandbox.md) §6.3
 | Module | Coordinate | What it is |
 |---|---|---|
 | `aimon-sandbox` | `at.aimon.sandbox:aimon-sandbox` | Workspace records and CAS store, the manager and janitor, provider SPI, binding policy, and the `ExecutionEnvironmentProvider` that aimon-core's file and shell tools resolve per execution (step 3) |
-| `aimon-sandbox-testkit` | `at.aimon.sandbox:aimon-sandbox-testkit` | Provider and store contract suites every implementation must pass, a local-process provider **for tests only**, fault injection, a manual clock (step 3) |
+| `aimon-sandbox-testkit` | `at.aimon.sandbox:aimon-sandbox-testkit` | Provider and store contract suites every implementation must pass, a multi-node suite a store runs with several nodes on it, a local-process provider **for tests only**, fault injection, a manual clock (step 3) |
 | `aimon-sandbox-opensandbox` | `at.aimon.sandbox:aimon-sandbox-opensandbox` | The production provider: OpenSandbox over its REST API, capabilities from operator declarations, credential vault bindings (step 4; [README](modules/aimon-sandbox-opensandbox/README.md)) |
+| `aimon-sandbox-spring-boot-starter` | `at.aimon.sandbox:aimon-sandbox-spring-boot-starter` | Optional Spring Boot auto-configuration: `aimon.sandbox.*` properties, the OpenSandbox provider from properties, and the wiring into aimon-core's starter ([guide](docs/guide/aimon-core-integration.md) §2.3) |
 
 `aimon-sandbox-store-jdbc` (step 6) is added when its step lands.
 

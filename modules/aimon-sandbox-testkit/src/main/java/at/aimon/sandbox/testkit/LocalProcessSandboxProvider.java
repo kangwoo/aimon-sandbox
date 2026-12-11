@@ -41,11 +41,16 @@ import at.aimon.sandbox.provider.ProviderCapabilities;
 import at.aimon.sandbox.provider.ProviderSandbox;
 import at.aimon.sandbox.provider.ProviderSandboxRef;
 import at.aimon.sandbox.provider.ProviderSandboxState;
+import at.aimon.sandbox.provider.ProviderVolume;
 import at.aimon.sandbox.provider.SandboxConnection;
 import at.aimon.sandbox.provider.SandboxLabels;
 import at.aimon.sandbox.provider.SandboxNotFoundException;
 import at.aimon.sandbox.provider.SandboxProvider;
+import at.aimon.sandbox.provider.SandboxProviderException;
 import at.aimon.sandbox.provider.SharedVolumes;
+import at.aimon.sandbox.provider.VolumeInUseException;
+import at.aimon.sandbox.provider.VolumeMount;
+import at.aimon.sandbox.provider.VolumeRef;
 
 /**
  * A {@link SandboxProvider} made of temporary directories and local processes — <b>for tests only. It isolates nothing;
@@ -67,7 +72,16 @@ import at.aimon.sandbox.provider.SharedVolumes;
  * ({@link #hostHasRipgrep()} tells tests whether real searches can run), and {@code sha256sum}.
  *
  * <p>
- * Advertises {@link Capability#EXEC}, {@link Capability#FILES} and {@link Capability#EXPIRY} only. Expiry is enforced
+ * <p>
+ * With {@link Builder#sharedVolumes(boolean)} it also advertises {@link Capability#SHARED_VOLUME}: a volume is a host
+ * directory {@code {base}/.volumes/{name}} that a sandbox mounting it takes in — moved to the mount path when the
+ * sandbox is created, moved back when it is destroyed — so commands, output translation and the files API see an
+ * ordinary directory. One sandbox mounts a volume at a time (a second create naming it fails, like a
+ * {@code ReadWriteOnce} claim), and {@code readOnly} is not enforced.
+ *
+ * <p>
+ * Advertises {@link Capability#EXEC}, {@link Capability#FILES} and {@link Capability#EXPIRY} otherwise. Expiry is
+ * enforced
  * lazily against the injected clock: an expired sandbox is destroyed on the next {@code status}, {@code connect} or
  * {@code list}. Profiles used with it waive {@code HARDENED_SECURITY_CONTEXT} and {@code NETWORK_ISOLATION}
  * ({@link SandboxTestProfiles}).
@@ -86,6 +100,9 @@ public final class LocalProcessSandboxProvider implements SandboxProvider {
     private final Path shims;
     private final Clock clock;
     private final Duration maxExpiry;
+    private final Path volumes;
+    /** Volume name → the sandbox that has it mounted. */
+    private final Map<String, LocalSandbox> mounted = new ConcurrentHashMap<>();
     private final Map<String, LocalSandbox> sandboxes = new ConcurrentHashMap<>();
     private final AtomicInteger counter = new AtomicInteger();
 
@@ -105,6 +122,24 @@ public final class LocalProcessSandboxProvider implements SandboxProvider {
         this.ownBase = builder.baseDirectory == null;
         this.clock = Objects.requireNonNull(builder.clock, "clock must not be null");
         this.maxExpiry = builder.maxExpiry;
+        try {
+            this.volumes = builder.sharedVolumes ? Files.createDirectories(base.resolve(".volumes")) : null;
+        } catch (IOException e) {
+            throw new UncheckedIOException("cannot prepare the local volume directory", e);
+        }
+    }
+
+    /**
+     * @param name
+     *            a volume
+     * @return where its files are on the host now: inside the sandbox mounting it, else in the volume directory
+     */
+    public Path volumeHostPath(String name) {
+        final LocalSandbox holder = mounted.get(name);
+        if (holder != null) {
+            return holder.volumeMounts.get(name);
+        }
+        return volumes.resolve(name);
     }
 
     /** @return a new builder */
@@ -251,7 +286,11 @@ public final class LocalProcessSandboxProvider implements SandboxProvider {
 
     @Override
     public ProviderCapabilities capabilities() {
-        return ProviderCapabilities.of(EnumSet.of(Capability.EXEC, Capability.FILES, Capability.EXPIRY), maxExpiry);
+        final EnumSet<Capability> advertised = EnumSet.of(Capability.EXEC, Capability.FILES, Capability.EXPIRY);
+        if (volumes != null) {
+            advertised.add(Capability.SHARED_VOLUME);
+        }
+        return ProviderCapabilities.of(advertised, maxExpiry);
     }
 
     @Override
@@ -275,6 +314,9 @@ public final class LocalProcessSandboxProvider implements SandboxProvider {
         }
         final LocalSandbox sandbox = new LocalSandbox(ProviderSandboxRef.of(NAME, id), dir, spec.labels(),
                 spec.expiresAt(), spec.environment(), clock.instant());
+        if (!spec.volumes().isEmpty()) {
+            mountVolumes(sandbox, spec.volumes());
+        }
         sandboxes.put(id, sandbox);
         return sandbox.ref;
     }
@@ -314,7 +356,84 @@ public final class LocalProcessSandboxProvider implements SandboxProvider {
         if (sandbox != null) {
             sandbox.destroyed = true;
             sandbox.killAll();
+            unmountVolumes(sandbox);
             deleteTree(sandbox.dir);
+        }
+    }
+
+    /** Moves each volume into the new sandbox; refused, with nothing moved, when one is mounted elsewhere. */
+    private synchronized void mountVolumes(LocalSandbox sandbox, List<VolumeMount> mounts) {
+        if (volumes == null) {
+            throw new SandboxProviderException("this local provider was built without shared volumes",
+                    SandboxProviderException.Kind.PERMANENT, null);
+        }
+        for (VolumeMount mount : mounts) {
+            if (mounted.containsKey(mount.volume().name())) {
+                deleteTree(sandbox.dir);
+                throw new SandboxProviderException("volume " + mount.volume() + " is mounted by another sandbox");
+            }
+        }
+        for (VolumeMount mount : mounts) {
+            final String name = mount.volume().name();
+            final Path target = sandbox.dir.resolve(mount.mountPath().substring(1)).normalize();
+            try {
+                final Path source = Files.createDirectories(volumes.resolve(name));
+                Files.createDirectories(target.getParent());
+                Files.deleteIfExists(target);
+                Files.move(source, target);
+            } catch (IOException e) {
+                throw new UncheckedIOException("cannot mount volume " + name + " at " + target, e);
+            }
+            sandbox.volumeMounts.put(name, target);
+            mounted.put(name, sandbox);
+        }
+    }
+
+    private synchronized void unmountVolumes(LocalSandbox sandbox) {
+        sandbox.volumeMounts.forEach((name, target) -> {
+            try {
+                if (Files.isDirectory(target, LinkOption.NOFOLLOW_LINKS)) {
+                    Files.move(target, volumes.resolve(name));
+                } else {
+                    Files.createDirectories(volumes.resolve(name));
+                }
+            } catch (IOException e) {
+                log.warn("Could not unmount volume {} from {}: {}", name, sandbox.ref, e.getMessage());
+            }
+            mounted.remove(name, sandbox);
+        });
+        sandbox.volumeMounts.clear();
+    }
+
+    /** The volumes, when built with them: listed by the deployment's name prefix. */
+    private final class LocalVolumes implements SharedVolumes {
+        @Override
+        public List<ProviderVolume> list(Map<String, String> labels) {
+            final String deployment = labels.get(SandboxLabels.DEPLOYMENT);
+            final String prefix = deployment == null ? "" : SandboxLabels.volumePrefix(deployment);
+            final java.util.TreeSet<String> names = new java.util.TreeSet<>(mounted.keySet());
+            try (Stream<Path> listing = Files.list(volumes)) {
+                listing.forEach(path -> names.add(path.getFileName().toString()));
+            } catch (IOException e) {
+                throw new UncheckedIOException("cannot list the local volumes", e);
+            }
+            final List<ProviderVolume> found = new ArrayList<>();
+            for (String name : names) {
+                if (name.startsWith(prefix)) {
+                    found.add(ProviderVolume.of(VolumeRef.of(name), Map.of(), mounted.containsKey(name)));
+                }
+            }
+            return found;
+        }
+
+        @Override
+        public void delete(VolumeRef ref) {
+            synchronized (LocalProcessSandboxProvider.this) {
+                if (mounted.containsKey(ref.name())) {
+                    throw new VolumeInUseException(ref);
+                }
+                deleteTree(volumes.resolve(ref.name()));
+            }
         }
     }
 
@@ -331,10 +450,10 @@ public final class LocalProcessSandboxProvider implements SandboxProvider {
         return matching;
     }
 
-    /** @return empty: {@link Capability#SHARED_VOLUME} is not advertised */
+    /** @return the volumes when built with {@link Builder#sharedVolumes(boolean)}, else empty */
     @Override
     public Optional<SharedVolumes> sharedVolumes() {
-        return Optional.empty();
+        return volumes == null ? Optional.empty() : Optional.of(new LocalVolumes());
     }
 
     @Override
@@ -405,6 +524,8 @@ public final class LocalProcessSandboxProvider implements SandboxProvider {
         final Map<String, String> labels;
         final Map<String, String> environment;
         final Set<LocalRunningCommand> running = ConcurrentHashMap.newKeySet();
+        /** Volume name → where it is mounted in this sandbox's directory. */
+        final Map<String, Path> volumeMounts = new ConcurrentHashMap<>();
         /** Process group id → its leader's start time, which tells a reused pid from the group's own leader. */
         final Map<Long, Optional<Instant>> processGroups = new ConcurrentHashMap<>();
         final Instant createdAt;
@@ -468,8 +589,15 @@ public final class LocalProcessSandboxProvider implements SandboxProvider {
         private Path baseDirectory;
         private Clock clock = Clock.systemUTC();
         private Duration maxExpiry;
+        private boolean sharedVolumes;
 
         private Builder() {
+        }
+
+        /** Whether to advertise {@code SHARED_VOLUME}, with volumes as host directories; off by default. */
+        public Builder sharedVolumes(boolean sharedVolumes) {
+            this.sharedVolumes = sharedVolumes;
+            return this;
         }
 
         /** Default: a fresh temp directory, deleted by {@link LocalProcessSandboxProvider#close()}. */

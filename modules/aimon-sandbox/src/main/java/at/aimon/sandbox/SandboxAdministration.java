@@ -1,6 +1,8 @@
 package at.aimon.sandbox;
 
+import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 
@@ -14,6 +16,7 @@ import at.aimon.sandbox.workspace.SandboxWorkspaceId;
 import at.aimon.sandbox.workspace.SandboxWorkspaceManager;
 import at.aimon.sandbox.workspace.SessionOptionsView;
 import at.aimon.sandbox.workspace.SessionSandboxOptions;
+import at.aimon.sandbox.workspace.TenantId;
 import at.aimon.sandbox.workspace.WorkspaceDetail;
 import at.aimon.sandbox.workspace.WorkspaceView;
 
@@ -63,6 +66,20 @@ public final class SandboxAdministration {
      */
     public Page<WorkspaceView, SandboxWorkspaceId> workspaces(AdminWorkspaceQuery query) {
         return manager.adminWorkspaces(query);
+    }
+
+    /**
+     * Several workspaces in one read — a host's listing of the ids it keeps (an organisation's twenty sandboxes)
+     * without a {@link #workspace} call each. No sessions: those stay per workspace.
+     *
+     * @param ids
+     *            the workspaces, at most {@link at.aimon.sandbox.workspace.WorkspaceQuery#MAX_LIMIT}
+     * @return the views of those that exist, ordered by id; an id with no record is absent
+     * @throws IllegalArgumentException
+     *             for more ids than that
+     */
+    public Map<SandboxWorkspaceId, WorkspaceView> workspaces(Collection<SandboxWorkspaceId> ids) {
+        return manager.adminDescribeAll(ids);
     }
 
     /**
@@ -117,6 +134,19 @@ public final class SandboxAdministration {
     }
 
     /**
+     * The same administration, with every principal a call names — the owner of a create on behalf of, the actor, a
+     * session's owner — placed in {@code tenant} (docs/design/workspace-sandbox-binding.md §4), when the tenant
+     * resolver accepts it there. It checks no more than this surface does: an operator still reaches every workspace.
+     *
+     * @param tenant
+     *            the tenant the named principals act in
+     * @return the administration scoped to it
+     */
+    public SandboxAdministration inTenant(TenantId tenant) {
+        return new SandboxAdministration(manager.inTenant(Objects.requireNonNull(tenant, "tenant must not be null")));
+    }
+
+    /**
      * Creates a managed workspace owned by {@code owner}, as {@link SandboxWorkspaces#create} would for it: the owner
      * passes the principal gate, and admission, quota and {@code max-managed-per-owner} apply to it. A {@code GROUP}
      * owner is accepted, but under {@code access: principal} no USER caller equals it — give such a workspace
@@ -133,6 +163,26 @@ public final class SandboxAdministration {
     public WorkspaceView create(CreateWorkspace request, Principal owner, Principal actor) {
         return manager.createManaged(request, Objects.requireNonNull(owner, "owner must not be null"),
                 Objects.requireNonNull(actor, "actor must not be null"));
+    }
+
+    /**
+     * Provisions any workspace's {@code primary} slot: the retry after a {@link #create} on behalf of that failed with
+     * {@code WorkspaceProvisioningException}, respecting the recorded failure's backoff — the operator's counterpart
+     * of {@link SandboxWorkspaces#provision}, so the whole life of a workspace created on behalf stays on this surface.
+     * It provisions as the owner, whose principal must still pass the principal gate.
+     *
+     * @param id
+     *            the workspace
+     * @param actor
+     *            the operator, recorded on {@code PROVISIONED}
+     * @return the workspace, {@code primary} RUNNING
+     * @throws at.aimon.sandbox.workspace.WorkspaceProvisioningException
+     *             when provisioning failed again
+     * @throws at.aimon.sandbox.workspace.SandboxUnavailableException
+     *             when the workspace does not exist
+     */
+    public WorkspaceView provision(SandboxWorkspaceId id, Principal actor) {
+        return manager.adminProvision(id, Objects.requireNonNull(actor, "actor must not be null"));
     }
 
     /**

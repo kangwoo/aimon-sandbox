@@ -144,8 +144,9 @@ id 형식은 [도메인 §1](workspace-sandbox-domain.md)에 있다.
 | `name` | 필수. 출력 가능한 문자 1–80자. 유일하지 않아도 된다 |
 | `profile` | 없으면 `defaultProfile`. 설정에 없는 프로파일이면 `IllegalArgumentException` |
 | `access` | 없으면 배포의 `workspaceAccess`. `principal` 배포에서 `tenant` 는 `allowSharedWorkspaces` 가 필요하다(공유는 opt-in, [바인딩 §6](workspace-sandbox-binding.md)). `principal` 로 좁히는 것은 늘 허용한다 |
+| `externalRef` | 선택. 출력 가능한 문자 1–200자. 호스트 자기 레코드의 키(예: 호스트 테이블의 행 id). 레코드에 저장되고 뷰 · 목록 필터(`WorkspaceQuery` · `AdminWorkspaceQuery` 의 `externalRef`)에 나온다. 모델에게는 보이지 않는다 |
 
-사용자가 준 `name` 은 모델이 보는 문자열(notice, 도구 오류)에 넣지 않는다. 모델에게는 id 만 보인다.
+사용자가 준 `name` 과 `externalRef` 는 모델이 보는 문자열(notice, 도구 오류)에 넣지 않는다. 모델에게는 id 만 보인다.
 
 ### 2.2 만들기와 프로비저닝
 
@@ -153,20 +154,32 @@ id 형식은 [도메인 §1](workspace-sandbox-domain.md)에 있다.
 create(request, owner, actor):
 1. who = 주체 게이트(owner)
 2. profile 이 설정에 있는가, access tenant 가 허용되는가        -- 실패하면 아무것도 쓰지 않는다
-3. who 의 관리형 워크스페이스 수 < maxManagedPerOwner        -- 최선 노력(admission 처럼)
-4. 레코드 생성: wsm:{UUID}, OPEN, origin MANAGED, name · profile · access · quota
+3. externalRef 가 있고 who 가 그 참조로 만든 관리형 워크스페이스가 있으면 → 되풀이된 create(아래)
+4. who 의 관리형 워크스페이스 수 < maxManagedPerOwner        -- 최선 노력(admission 처럼)
+5. 레코드 생성: wsm:{UUID}, OPEN, origin MANAGED, name · profile · access · externalRef · quota
    WORKSPACE_CREATED(actor)
-5. provision(id, who)
-6. 뷰를 돌려준다 — primary RUNNING
+6. provision(id, who)
+7. 뷰를 돌려준다 — primary RUNNING
 ```
 
-5단계는 connect 상태 기계를 명령 없이 돌린다(즉시 프로비저닝, [수명 §2.3](workspace-sandbox-lifecycle.md)). 기다림의 상한은 `provisionTimeout` 이다([설정 §2](workspace-sandbox-configuration.md)).
-5단계가 실패하면 레코드는 남고(슬롯은 FAILED, admission 이 거절했으면 슬롯 없음) `WorkspaceProvisioningException` 이 새 워크스페이스의 id 를 싣고
+6단계는 connect 상태 기계를 명령 없이 돌린다(즉시 프로비저닝, [수명 §2.3](workspace-sandbox-lifecycle.md)). 기다림의 상한은 `provisionTimeout` 이다([설정 §2](workspace-sandbox-configuration.md)).
+6단계가 실패하면 레코드는 남고(슬롯은 FAILED, admission 이 거절했으면 슬롯 없음) `WorkspaceProvisioningException` 이 새 워크스페이스의 id 를 싣고
 던져진다. 호출자는 `provision(id)` 로 다시 시도하거나(기록된 실패의 backoff 를 따른다) `purge` 한다. admission 이 거절한 레코드도 지울 때까지
 `maxManagedPerOwner` 에 센다. 개수는 모든 상태를 세고, 저장소의 scan 결과를 필터로 다시 검사한다 — 필터를 무시하는 저장소도 있기 때문이다.
 
-호스트의 HTTP 호출이 `create` 도중에 시간이 끝나도 프로비저닝은 계속된다. `create` 는 언제나 새 id 를 만들므로 같은 호출을 되풀이하면 워크스페이스가
-둘 생긴다. 응답을 잃은 호출자는 `list`(이름, 생성 시각)로 찾는다. 비동기 · 멱등 `create` 는 [수명 §9](workspace-sandbox-lifecycle.md)의 열린 질문이다.
+**되풀이된 `create`.** 호스트의 HTTP 호출이 `create` 도중에 시간이 끝나도 프로비저닝은 계속된다. `externalRef` 없는 `create` 는 언제나 새 id 를
+만들므로 되풀이하면 워크스페이스가 둘 생긴다. `externalRef` 를 주면 같은 owner 가 같은 참조로 다시 부른 `create` 는 처음 만든 워크스페이스를
+돌려준다 — 응답을 잃었거나 호스트가 id 를 저장하기 전에 죽은 뒤의 재시도가 그대로 맞는다.
+
+- 같은 owner(테넌트와 주체) · origin `MANAGED` · 같은 `externalRef` 의 레코드를 찾는다. 참조는 owner 마다의 것이다 — 다른 owner 의 같은
+  참조는 다른 워크스페이스다.
+- 처음 요청과 `name` · `profile` · `access` 가 다르면 `IllegalArgumentException` 이다. 같은 키로 다른 것을 부탁한 것이기 때문이다.
+- OPEN 이면 `provision` 한다(첫 호출의 프로비저닝이 실패했다면 그 backoff 를 따르는 재시도다). CLOSING · CLOSED 면 그대로 돌려준다 —
+  되풀이된 `create` 가 close 를 되돌리지 않는다. purge 된 참조는 새 워크스페이스를 만든다.
+- `maxManagedPerOwner` 에 세지 않는다.
+- id 는 여전히 무작위다(§2.1 — id 는 다시 쓰지 않는다). 그래서 **동시에** 들어온 첫 두 `create` 는 둘 다 만들 수 있다. 보장하는 것은 재시도다.
+  호스트는 자기 행으로 같은 참조의 첫 `create` 를 직렬화한다. 둘이 생겼다면 되풀이된 `create` 는 더 오래된 것을 돌려주고, 다른 하나는
+  운영자 목록의 `externalRef` 필터로 찾아 purge 한다.
 
 레코드의 `profile` 은 매니저가 새 `primary` 를 만들 때, 바인딩이 프로파일을 요구하지 않으면 적용한다. 그 레코드로 향하는 모든 바인딩에 같다.
 바인딩 정책이 적용하면 bind 마다 워크스페이스 저장소를 한 번 더 읽어야 하지만 매니저는 이미 레코드를 쥐고 있기 때문이다. `provision(id)` 는 그
@@ -285,6 +298,16 @@ actor 주체를 받아 이벤트에 기록한다(§7).
 검사할 자기 사용 권한이 없고, 프로비저닝 비용은 워크스페이스 주인에게 매겨야 하며, 배포가 이제 거부하는 주체는 샌드박스를 받지 않아야 하기
 때문이다 — 대신 만들기와 같다.
 
+**재시도와 묶음 조회.** `SandboxAdministration.provision(id, actor)` 는 대신 만들기가 `WorkspaceProvisioningException` 으로 끝난 뒤의 재시도다.
+owner 면의 `provision` 처럼 기록된 실패의 backoff 를 따르고, owner 를 주체 게이트에 다시 통과시킨 뒤 owner 로서 프로비저닝하며, actor 를
+`PROVISIONED` 이벤트에 남긴다. 그래서 대신 만든 워크스페이스의 수명 작업이 모두 운영자 면에 있다. `SandboxAdministration.workspaces(ids)` 는
+id 묶음(최대 500)을 한 번에 읽어 id 순 맵으로 돌려준다(없는 id 는 빠진다). owner 면의 `SandboxWorkspaces.describe(ids, caller)` 는 같은
+묶음 조회에서 쓸 수 없는 워크스페이스를 없는 것과 똑같이 뺀다. 둘 다 저장소의 `findAll` 을 쓴다([도메인 §4.1](workspace-sandbox-domain.md)).
+
+**테넌트를 정해 부르기.** `SandboxWorkspaces.inTenant(tenant)` 와 `SandboxAdministration.inTenant(tenant)` 는 같은 API 를, 호출이 이름 붙이는
+모든 주체(호출자 · 대신 만들기의 owner · 세션 소유자)를 그 테넌트에 두고 부르는 뷰다. 한 사용자가 여러 테넌트에 속하는 호스트를 위한 것이고,
+테넌트 해석기가 그 주체를 그 테넌트에서 받아들여야 한다([바인딩 §4](workspace-sandbox-binding.md)).
+
 ### 4.3 세션 옵션
 
 운영자의 `setSessionOptions` · `clearSessionOptions` 는 세션 owner 와의 일치 검사만 건너뛴다. 소유자 출처는 여전히 필요하고(배선되지 않았거나 세션을
@@ -336,24 +359,27 @@ actor 주체를 받아 이벤트에 기록한다(§7).
 owner 면과 운영자 면은 내부 레코드가 아니라 뷰를 돌려준다.
 
 ```
-WorkspaceView(id, name?, owner, origin, access, state, closeCause?, createdAt, lastActivityAt, slots: List<SlotView>)
+WorkspaceView(id, name?, owner, origin, access, externalRef?, volume?, state, closeCause?, createdAt, lastActivityAt,
+              slots: List<SlotView>)
 SlotView(name, profile, state, generation, seeded, failure?: (kind, step, message), lastActivityAt)
 SessionOptionsView(session, setBy, workspace?, unattached?, updatedAt)
 WorkspaceDetail(workspace: WorkspaceView, sessions: Page<SessionOptionsView, SessionId>)
 SandboxView(refHash, providerState, expiresAt?, createdAt?, workspaceId?, slot?, generation?, verdict, pastGrace?)
-WorkspaceQuery(states, origin?, namePrefix?, after?, limit ≤ 500)
-AdminWorkspaceQuery(states, origin?, namePrefix?, tenant?, owner?, after?, limit ≤ 500)
+WorkspaceQuery(states, origin?, namePrefix?, externalRef?, after?, limit ≤ 500)
+AdminWorkspaceQuery(states, origin?, namePrefix?, externalRef?, tenant?, owner?, after?, limit ≤ 500)
 Page<T, K>(items, next?: K)
 WorkspaceFile(path, name, sandboxPath, directory, size, modifiedAt, etag?, readOnly)
 WorkspaceFileListing(directory: WorkspaceFile, entries, truncated)
 ```
 
 - `WorkspaceView.access` 는 실효 접근 모드다 — 레코드의 것, 없으면 배포의 것.
+- `WorkspaceView.volume` 은 워크스페이스 볼륨의 이름이다([파일 시스템 §8.5](workspace-sandbox-filesystem.md)). 볼륨을 붙이는 프로파일의 첫
+  샌드박스가 생긴 뒤에 있다. 볼륨의 삭제 결과는 `VOLUME_DELETED` 이벤트로 알 수 있다(원인 `purge: …` · `workspace close: …`).
 - `SessionOptionsView` 는 레코드에서 version 과 notice 장부(`lastWorkspaceId`, `unannouncedReset`)를 뺀 것이다. 관리 화면에서 미전달 초기화가 보이지
   않는 문제는 [notice §8](workspace-sandbox-notices.md)의 열린 질문이다.
 - `Page` 의 `next` 는 그 목록의 키 타입이다(`byWorkspace` · `sessions` 는 `SessionId`, `list` · `workspaces` 는 `SandboxWorkspaceId`). `after` 인자가
   타입을 가지므로 타입 없는 커서는 다시 파싱해야 하기 때문이다. 마지막 페이지에는 `next` 가 없다.
-- `AdminWorkspaceQuery` 는 `WorkspaceQuery` 를 조합하지 않고 일곱 필드를 가진 독립 클래스다. 두 빌더를 조합해 얻는 것이 없고 저장소 scan 은 평평한
+- `AdminWorkspaceQuery` 는 `WorkspaceQuery` 를 조합하지 않고 여덟 필드를 가진 독립 클래스다. 두 빌더를 조합해 얻는 것이 없고 저장소 scan 은 평평한
   필드를 받기 때문이다.
 - `WorkspaceFile.path` 는 `/workspace` 기준 상대 경로이고 `""` 가 `/workspace` 자체다. `WorkspaceFileListing.entries` 는 디렉터리 먼저, 그다음 이름 순이다.
 

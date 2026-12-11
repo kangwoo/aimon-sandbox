@@ -51,7 +51,7 @@ public final class SessionOptionsBindingPolicy implements SandboxBindingPolicy {
 
     /** The {@code sandbox.*} request keys a host may set; the definition keeps {@code slot} and {@code profile}. */
     private static final Set<String> REQUEST_KEYS = Set.of(SlotChoice.WORKSPACE_ATTRIBUTE,
-            SlotChoice.UNATTACHED_ATTRIBUTE);
+            SlotChoice.UNATTACHED_ATTRIBUTE, SlotChoice.TENANT_ATTRIBUTE);
     private static final String SANDBOX_PREFIX = "sandbox.";
 
     private final SandboxBindingPolicy delegate;
@@ -150,9 +150,9 @@ public final class SessionOptionsBindingPolicy implements SandboxBindingPolicy {
         final Map<String, String> request = context.requestAttributes();
         for (String key : request.keySet()) {
             if (key.startsWith(SANDBOX_PREFIX) && !REQUEST_KEYS.contains(key)) {
-                throw new BindingRejectedException(
-                        "request attribute environment." + key + " is not supported; a request may set only "
-                                + SandboxRequestAttributes.WORKSPACE + " and " + SandboxRequestAttributes.UNATTACHED);
+                throw new BindingRejectedException("request attribute environment." + key
+                        + " is not supported; a request may set only " + SandboxRequestAttributes.WORKSPACE + ", "
+                        + SandboxRequestAttributes.UNATTACHED + " and " + SandboxRequestAttributes.TENANT);
             }
         }
         return request;
@@ -204,7 +204,7 @@ public final class SessionOptionsBindingPolicy implements SandboxBindingPolicy {
 
     /** Rows 0–2: the named workspace as the caller, {@code mustExist}, the definition's slot and profile. */
     private SandboxBinding managed(BindingContext context, SandboxWorkspaceId workspace) {
-        final WorkspaceOwner caller = callers.callerOf(context.principal());
+        final WorkspaceOwner caller = callers.forRequest(context.requestAttributes()).callerOf(context.principal());
         final ShellKey shellKey;
         if (context.sessionId().isPresent()) {
             shellKey = ShellKey.session(context.sessionId().get());

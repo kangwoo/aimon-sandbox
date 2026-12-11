@@ -164,7 +164,9 @@ generation 이 바뀌면 파일도 사라진다. 그때 명령은 기본 cwd · 
 보인다. 락 heartbeat 파일은 레코드의 활동 heartbeat(`lastActivityAt` 기록과 만료 연장)와 다른 것이다. 활동 heartbeat 는
 [수명 §5](workspace-sandbox-lifecycle.md) 가 정한다.
 
-owner 와 락 heartbeat 파일은 지금은 기록만 하고, 죽은 노드의 락을 넘겨받을 때(§3.4) 쓴다.
+owner 와 락 heartbeat 파일은 죽은 노드의 락을 넘겨받을 때(§3.4) 쓴다. owner 의 시작 시각은 `/proc` 이 있으면(이미지 계약)
+`/proc/{pid}/stat` 의 22번째 필드, 없으면 `ps -o lstart` 의 값이다 — 뒤쪽은 `/proc` 없는 호스트에서 도는 로컬 프로바이더의 테스트를 위한
+것이다.
 
 ### 3.3 셸 락 대기
 
@@ -174,20 +176,29 @@ owner 와 락 heartbeat 파일은 지금은 기록만 하고, 죽은 노드의 �
   스스로 재고, `ExecSpec` 의 타임아웃(대기 최후 방어선)은 명령 타임아웃 + `shellLockWait` + 5초다(§5.1).
 - 같은 노드의 앞 명령이 `shellLockWait` 안에 끝나지 않으면 "이 세션의 다른 명령이 셸을 쓰고 있다" 에러로 답한다. 명령은 띄우지
   않는다.
-- 샌드박스 안의 `flock` 이 `shellLockWait` 안에 풀리지 않으면(exit 75) `owner` 를 읽어 "셸이 다른 노드의 명령에 쓰이고 있다"
-  에러로 답한다. 락을 쥔 쪽의 heartbeat 가 살아 있든 아니든, 지금은 락을 넘겨받지 않는다. 죽은 노드의 프로세스 그룹을 끝내는 코드는
-  한 노드에서 검증할 수 없으므로, 검증하지 않은 kill 코드를 두지 않고 멀티 노드 시나리오와 함께 넣는다.
+- 샌드박스 안의 `flock` 이 `shellLockWait` 안에 풀리지 않으면(exit 75) 인계 검사(§3.4)를 돈다. 인계하지 않으면 `owner` 를 읽어
+  "셸이 다른 노드의 명령에 쓰이고 있다" 에러로 답한다.
 
-### 3.4 죽은 노드 락 인계 (계획 — 구현 단계 6)
+### 3.4 죽은 노드 락 인계
 
-`flock` 이 `shellLockWait` 안에 풀리지 않으면 `owner` 와 락 heartbeat 파일을 본다.
+`flock` 이 `shellLockWait` 안에 풀리지 않으면 별도의 exec 하나로 인계 검사(`ShellWrapper.takeover`)를 돈다. 판단은 **샌드박스의
+시계**로 한다 — `owner` 와 락 heartbeat 파일의 수정 시각을 샌드박스 안의 `date` 와 비교하므로 두 노드의 시계를 비교하지 않는다.
 
-- 기록된 pid 가 살아 있고 시작 시각이 같은지(`/proc/{pid}/stat`) 먼저 확인한다. pid 재사용으로 엉뚱한 프로세스를 죽이지 않게 한다.
-- 래퍼가 살아 있는데 락 heartbeat 파일이 `3 × activityWriteInterval` 보다 오래됐으면 그 래퍼를 가진 노드는 죽은 것으로 본다. 래퍼의
-  프로세스 그룹을 끝낸 뒤 락을 가져오고, 명령 notice("previous command from another node was terminated")를 붙인다.
-- heartbeat 가 살아 있으면(다른 노드가 아직 명령을 돌리는 중) 기다리지 않고 "셸이 다른 노드의 명령에 쓰이고 있다" 에러를 돌려준다.
+1. `owner` 가 없거나 읽을 수 없으면 인계하지 않는다. `owner` 가 이 노드의 것이면(노드 로컬 락이 먼저 막으므로 일어나지 않는다) 인계하지
+   않는다.
+2. 나이 = 지금 − max(`owner` 의 수정 시각, 같은 노드가 쓴 락 heartbeat 파일의 수정 시각). 나이가 `3 × activityWriteInterval` 보다 작으면
+   그 노드는 살아 있다 — 기다리지 않고 "셸이 다른 노드의 명령에 쓰이고 있다" 에러를 돌려준다. 다른 노드의 옛 heartbeat 파일은 세지 않는다.
+3. 기록된 시작 시각이 없으면(`-`) 신원을 확인할 수 없으므로 건드리지 않는다(WARN).
+4. 기록된 pid 의 지금 시작 시각이 기록과 다르거나 프로세스가 없으면 락은 풀렸거나 풀리는 중이다 — 죽이지 않고 한 번 다시 돈다.
+5. 같으면 래퍼가 프로세스 그룹의 리더일 때(모든 프로바이더의 exec 가 그렇다 — 감시자의 `kill -KILL 0` 도 이것을 전제한다) 그 그룹을,
+   아니면 래퍼만 `SIGKILL` 한다. 락은 커널의 것이므로 래퍼가 사라지면 풀린다.
 
-같은 셸에 두 노드가 동시에 쓰는 일은 없다.
+인계했거나(5) 이미 풀렸으면(4) 명령을 새 계획으로 **한 번만** 다시 돈다. 인계한 명령의 결과에는 notice("the previous command in this
+shell, from another node that stopped responding, was terminated; …")가 붙는다. 다시 돈 명령이 또 락을 못 얻으면 그 에러가 답이다 —
+반복하지 않는다. 인계 검사를 돌릴 수 없으면(프로바이더 오류) 살아 있는 것으로 본다. 같은 셸에 두 노드가 동시에 쓰는 일은 없다.
+
+대기 상한은 `shellLockWait`(락) + 인계 검사(최대 15초) + 다시 돈 명령의 `shellLockWait` 이다. 노드가 죽은 직후에는 나이가 아직
+작아 "다른 노드가 쓰는 중" 이 답이고, `3 × activityWriteInterval`(기본 90초) 뒤의 다음 명령이 인계한다.
 
 ## 4. 트레일러와 결과 판정
 

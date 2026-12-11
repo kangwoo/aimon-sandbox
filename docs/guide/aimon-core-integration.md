@@ -114,9 +114,59 @@ sandbox.close();
 
 ### 2.3 Spring Boot starter
 
-starter 는 애플리케이션의 `ExecutionEnvironmentProvider` 빈이 있으면 로컬 기본값 대신 그것을 모든 런타임에 쓰고
-(`ExecutionEnvironmentSpec.shared`), 모든 `SessionLifecycleListener` 빈을 세션 라우터에 등록한다. aimon-sandbox 용
-자동 설정은 없으므로 설정 클래스를 하나 둔다.
+aimon-core 의 starter 는 애플리케이션의 `ExecutionEnvironmentProvider` 빈이 있으면 로컬 기본값 대신 그것을 모든 런타임에 쓰고
+(`ExecutionEnvironmentSpec.shared`), 모든 `SessionLifecycleListener` 빈을 세션 라우터에 등록한다. 그 빈들은 선택 모듈
+**`aimon-sandbox-spring-boot-starter`** 가 만든다.
+
+```kotlin
+implementation("at.aimon.sandbox:aimon-sandbox-spring-boot-starter:<version>")
+implementation("at.aimon.sandbox:aimon-sandbox-opensandbox:<version>")   // OpenSandbox 를 속성으로 쓰려면
+```
+
+```yaml
+aimon:
+  sandbox:
+    deployment: acme-prod
+    default-profile: standard
+    profiles:
+      standard:
+        image: registry.example.com/aimon/sandbox-runtime:1
+        cpu: "2"
+        memory: 4Gi
+        egress: [github.com, repo.maven.apache.org]
+        terminate-after: 2h
+        persistent-root: true              # 작업 트리를 워크스페이스 볼륨에 (선택)
+    opensandbox:
+      endpoint: http://opensandbox-server.opensandbox-system.svc
+      api-key: ${OPEN_SANDBOX_API_KEY}
+      runtime: kubernetes
+      max-expiry: 24h
+      egress-enforcement: dns-nft
+      network-isolation: declared
+      hardened-security-context: declared
+      control-plane-probes: [opensandbox-server.opensandbox-system.svc:80, kubernetes.default.svc:443]
+      volume:
+        reclaimer: kubernetes
+        namespace: opensandbox
+        storage: 10Gi
+```
+
+자동 설정(`AimonSandboxAutoConfiguration`)이 하는 일:
+
+- `aimon.sandbox.*` 를 `SandboxSettings` 와 프로파일로 옮긴다. 적지 않은 키는 라이브러리 기본값이다([설정 §2.3](../design/workspace-sandbox-configuration.md)).
+- 프로바이더: 애플리케이션의 `SandboxProvider` 빈, 없으면 `aimon.sandbox.opensandbox.endpoint` 가 있을 때 OpenSandbox 프로바이더.
+  자격 증명처럼 코드를 갖는 설정은 `OpenSandboxConfigCustomizer` 빈으로 더한다.
+- `WorkspaceSandbox`(빈 이름 `workspaceSandbox`)를 조립한다. 애플리케이션이 정의한 `SandboxTenantResolver` · `SessionOwnerLookup` ·
+  `SessionRecordStore` · `SandboxWorkspaceStore` · `SessionOptionsStore` · `SandboxAdmission` · `SandboxBindingPolicy` ·
+  `SandboxJanitor.Gate` 와 모든 `SandboxEventListener` 를 쓰고, 나머지는 `WorkspaceSandboxCustomizer` 로 바꾼다.
+- `ExecutionEnvironmentProvider` · `SessionLifecycleListener` · `SandboxWorkspaces` · `SandboxAdministration` 빈을 낸다.
+  `SandboxAdministration` 은 소유자를 검사하지 않으므로 운영자 인가 뒤에만 노출한다.
+- janitor 를 `ApplicationReadyEvent` 에서 시작한다(`aimon.sandbox.janitor.enabled=false` 로 끈다).
+- aimon-core 의 스택 빈(`aimonStack`)이 있으면 `dependsOn("workspaceSandbox")` 를 더해 스택이 먼저 닫히게 한다.
+
+모든 빈은 애플리케이션이 같은 타입을 정의하면 물러난다. 전체를 끄려면 `aimon.sandbox.enabled=false`.
+
+스타터 없이 손으로 배선하려면 아래와 같다 — 스타터가 하는 일과 같다.
 
 ```java
 @Configuration(proxyBeanMethods = false)
@@ -197,8 +247,8 @@ class SandboxConfiguration {
   도중에 `stack.getObject()` 를 부를 수 있다
 - 세션 저장소가 애플리케이션 빈(예: Postgres `SessionRecordStore`)이면 `stack.getObject().sessionRecordStore()` 대신
   그 빈을 바로 넘겨도 된다
-- 설정값은 `@ConfigurationProperties` 로 받아 빌더에 옮긴다. 이 저장소에는 `aimon.sandbox.*` 바인딩이 없다(키 이름은
-  [`workspace-sandbox-configuration.md`](../design/workspace-sandbox-configuration.md) §2.3 의 제안을 따르면 된다)
+- 손으로 배선할 때 설정값은 `@ConfigurationProperties` 로 받아 빌더에 옮긴다. 스타터의 `AimonSandboxProperties` 를 그대로
+  쓸 수도 있다(`toSettings()`)
 - starter 의 `aimon.environment.*`(`control-writable`, `background-command-timeout` 등)는 로컬 provider 에만
   적용된다. 샌드박스에서는 프로파일의 값이 쓰인다
 

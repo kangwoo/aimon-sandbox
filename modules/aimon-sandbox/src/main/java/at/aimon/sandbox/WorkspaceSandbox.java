@@ -2,6 +2,7 @@ package at.aimon.sandbox;
 
 import java.time.Clock;
 import java.time.Duration;
+import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.Executor;
@@ -23,6 +24,7 @@ import at.aimon.sandbox.binding.SandboxTenantResolver;
 import at.aimon.sandbox.binding.SessionOptionsBindingPolicy;
 import at.aimon.sandbox.binding.SessionOwnerLookup;
 import at.aimon.sandbox.environment.SandboxExecutionEnvironmentProvider;
+import at.aimon.sandbox.profile.SandboxProfile;
 import at.aimon.sandbox.profile.SandboxProfileRegistry;
 import at.aimon.sandbox.provider.SandboxConnectionCache;
 import at.aimon.sandbox.provider.SandboxProvider;
@@ -78,7 +80,9 @@ public final class WorkspaceSandbox implements AutoCloseable {
 
     private static final Logger log = LoggerFactory.getLogger(WorkspaceSandbox.class);
 
-    private final SandboxSettings settings;
+    /** The settings, as the last {@link #reloadProfiles} left their profiles. */
+    private volatile SandboxSettings settings;
+    private final SandboxStartupValidator.Wiring wiring;
     private final SandboxProvider provider;
     private final boolean ownProvider;
     private final SandboxScheduler scheduler;
@@ -100,10 +104,10 @@ public final class WorkspaceSandbox implements AutoCloseable {
         this.settings = Objects.requireNonNull(builder.settings, "settings must not be null");
         this.provider = Objects.requireNonNull(builder.provider, "provider must not be null");
         this.ownProvider = builder.ownProvider;
+        this.wiring = new SandboxStartupValidator.Wiring(provider.capabilities(), builder.tenantResolver != null,
+                builder.sessionOwnerLookup != null || builder.sessionRecords != null);
         try {
-            SandboxStartupValidator.validate(settings,
-                    new SandboxStartupValidator.Wiring(provider.capabilities(), builder.tenantResolver != null,
-                            builder.sessionOwnerLookup != null || builder.sessionRecords != null));
+            SandboxStartupValidator.validate(settings, wiring);
         } catch (RuntimeException e) {
             closeOwnedProvider(e);
             throw e;
@@ -140,7 +144,8 @@ public final class WorkspaceSandbox implements AutoCloseable {
                     .build();
             this.sessionCleanup = new SandboxSessionCleanup(manager);
             this.workspaces = new SandboxWorkspaces(manager);
-            this.janitor = new SandboxJanitor(manager, janitorScheduler);
+            this.janitor = new SandboxJanitor(manager, janitorScheduler,
+                    builder.janitorGate != null ? builder.janitorGate : SandboxJanitor.Gate.ALWAYS);
             final SandboxBindingPolicy configured = builder.bindingPolicy != null
                     ? builder.bindingPolicy
                     : new DefaultSandboxBindingPolicy(callers, profiles, sessionOwners);
@@ -231,7 +236,34 @@ public final class WorkspaceSandbox implements AutoCloseable {
         return profiles;
     }
 
-    /** @return the settings */
+    /**
+     * Replaces the profiles and the default profile while the assembly runs (docs/design/workspace-sandbox-
+     * configuration.md §3.3) — what a redeploy with the new profile settings would do, without the restart. The new set
+     * passes the same startup checks first; when it fails them nothing changes. Then every node-local reader sees the
+     * new set at once.
+     *
+     * <p>
+     * As after a redeploy: a sandbox already running keeps running as it was created; a slot's next generation is
+     * created from the profile of its name as now configured; a slot whose profile was removed answers "no longer
+     * configured" until an operator terminates it; the default applies to slots created from now on. The profiles are
+     * node-local: a multi-node deployment reloads every node, and until it has, nodes create from different sets.
+     *
+     * @param profiles
+     *            the complete new set
+     * @param defaultProfile
+     *            the default profile's name, one of them
+     * @throws SandboxConfigurationException
+     *             when the new set fails a startup check; the old set stays
+     */
+    public synchronized void reloadProfiles(List<SandboxProfile> profiles, String defaultProfile) {
+        final SandboxSettings next = settings.toBuilder().profiles(profiles).defaultProfile(defaultProfile).build();
+        SandboxStartupValidator.validate(next, wiring);
+        this.profiles.replace(next.profiles(), next.defaultProfile());
+        this.settings = next;
+        log.info("Sandbox profiles reloaded: profiles={}, default={}", this.profiles.all().keySet(), defaultProfile);
+    }
+
+    /** @return the settings, with the profiles of the last {@link #reloadProfiles} */
     public SandboxSettings settings() {
         return settings;
     }
@@ -322,6 +354,7 @@ public final class WorkspaceSandbox implements AutoCloseable {
         private SandboxWorkspaceStore store;
         private SessionOptionsStore sessionOptionsStore;
         private SandboxTenantResolver tenantResolver;
+        private SandboxJanitor.Gate janitorGate;
         private SessionOwnerLookup sessionOwnerLookup;
         private Supplier<? extends SessionRecordStore> sessionRecords;
         private SandboxAdmission admission;
@@ -371,6 +404,18 @@ public final class WorkspaceSandbox implements AutoCloseable {
          */
         public Builder sessionOptionsStore(SessionOptionsStore sessionOptionsStore) {
             this.sessionOptionsStore = sessionOptionsStore;
+            return this;
+        }
+
+        /**
+         * @param janitorGate
+         *            asked before each scheduled janitor pass on this node; absent, every pass runs. Janitors on every
+         *            node are safe (docs/design/workspace-sandbox-lifecycle.md §6.4): a gate only saves duplicate
+         *            work
+         * @return this builder
+         */
+        public Builder janitorGate(SandboxJanitor.Gate janitorGate) {
+            this.janitorGate = janitorGate;
             return this;
         }
 

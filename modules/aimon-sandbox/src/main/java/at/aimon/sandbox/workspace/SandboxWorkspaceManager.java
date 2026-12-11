@@ -5,6 +5,8 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -12,6 +14,8 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalLong;
+import java.util.Set;
+import java.util.TreeMap;
 import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicReference;
@@ -34,6 +38,7 @@ import at.aimon.sandbox.binding.SandboxBinding;
 import at.aimon.sandbox.binding.SessionOwnerLookup;
 import at.aimon.sandbox.profile.SandboxProfile;
 import at.aimon.sandbox.profile.SandboxProfileRegistry;
+import at.aimon.sandbox.profile.SharedAccess;
 import at.aimon.sandbox.provider.CreateSpec;
 import at.aimon.sandbox.provider.ProviderSandbox;
 import at.aimon.sandbox.provider.ProviderSandboxRef;
@@ -43,6 +48,10 @@ import at.aimon.sandbox.provider.SandboxLabels;
 import at.aimon.sandbox.provider.SandboxNotFoundException;
 import at.aimon.sandbox.provider.SandboxProvider;
 import at.aimon.sandbox.provider.SandboxProviderException;
+import at.aimon.sandbox.provider.SharedVolumes;
+import at.aimon.sandbox.provider.VolumeInUseException;
+import at.aimon.sandbox.provider.VolumeMount;
+import at.aimon.sandbox.provider.VolumeRef;
 
 /**
  * The workspace state machine (docs/design/workspace-sandbox-lifecycle.md §2, §7): lazy provisioning on
@@ -66,6 +75,9 @@ import at.aimon.sandbox.provider.SandboxProviderException;
  */
 public final class SandboxWorkspaceManager {
 
+    /** Where {@code sharedAccess} mounts the workspace volume (docs/design/workspace-sandbox-filesystem.md §8). */
+    public static final String SHARED_MOUNT = "/shared";
+
     /**
      * The notice a caller gets when its workspace came back empty after an idle close (§7.2, §8).
      *
@@ -75,6 +87,18 @@ public final class SandboxWorkspaceManager {
      */
     public static final String RESET_NOTICE = "/workspace was reset: this workspace was closed after being idle, and "
             + "its files and shell state are gone";
+
+    /**
+     * The idle-reopen notice of a managed workspace that keeps its volume (docs/design/workspace-sandbox-filesystem.md
+     * §8.5): the files on it came back, nothing else did.
+     *
+     * <p>
+     * <b>Internal.</b> Public only for use across this library's packages: not supported API, and it may change in
+     * any release.
+     */
+    public static final String RESET_KEPT_NOTICE = "this workspace was closed after being idle and has been reopened: "
+            + "files on its workspace volume were kept; everything else under /workspace and the shell state (cwd, "
+            + "exported variables) are gone";
 
     /**
      * The error of a command whose sandbox disappeared under it (§8).
@@ -133,6 +157,41 @@ public final class SandboxWorkspaceManager {
         this.scheduler = Objects.requireNonNull(builder.scheduler, "scheduler must not be null");
         this.background = Objects.requireNonNull(builder.background, "background must not be null");
         this.seeder = new SandboxSeeder(settings.provisionTimeout(), provider.capabilities().controlPlaneEndpoints());
+    }
+
+    /** A view of {@code base} that resolves every caller with {@code callers}; everything else is shared. */
+    private SandboxWorkspaceManager(SandboxWorkspaceManager base, CallerResolver callers) {
+        this.settings = base.settings;
+        this.profiles = base.profiles;
+        this.provider = base.provider;
+        this.store = base.store;
+        this.sessionOptions = base.sessionOptions;
+        this.connections = base.connections;
+        this.admission = base.admission;
+        this.events = base.events;
+        this.callers = callers;
+        this.sessionOwners = base.sessionOwners;
+        this.sessionRecords = base.sessionRecords;
+        this.clock = base.clock;
+        this.scheduler = base.scheduler;
+        this.background = base.background;
+        this.seeder = base.seeder;
+    }
+
+    /**
+     * This manager with every principal a call names — caller, owner, actor, a session's owner — placed in
+     * {@code tenant} (docs/design/workspace-sandbox-binding.md §4), when the tenant resolver accepts it there.
+     *
+     * <p>
+     * <b>Internal.</b> Public only for use across this library's packages: not supported API, and it may change in
+     * any release. Use {@code SandboxWorkspaces.inTenant} or {@code SandboxAdministration.inTenant}.
+     *
+     * @param tenant
+     *            the tenant
+     * @return a view sharing this manager's stores, provider and caches
+     */
+    public SandboxWorkspaceManager inTenant(TenantId tenant) {
+        return new SandboxWorkspaceManager(this, callers.inTenant(tenant));
     }
 
     /**
@@ -208,6 +267,8 @@ public final class SandboxWorkspaceManager {
         private final Optional<String> requiredProfile;
         private final String root;
         private final boolean mustExist;
+        /** Who asked for a management call's provisioning, recorded on {@code PROVISIONED}; {@code null} for a turn. */
+        private String actor;
 
         private Target(SandboxWorkspaceId workspaceId, WorkspaceOwner owner, WorkspaceOwner caller, String slot,
                 Optional<String> requiredProfile, String root, boolean mustExist) {
@@ -223,6 +284,11 @@ public final class SandboxWorkspaceManager {
         private static Target of(SandboxBinding binding) {
             return new Target(binding.workspaceId(), binding.owner(), binding.caller(), binding.slot(),
                     binding.requiredProfile(), binding.root(), binding.mustExist());
+        }
+
+        private Target actedBy(String actor) {
+            this.actor = actor;
+            return this;
         }
 
         private SandboxWorkspaceId workspaceId() {
@@ -300,7 +366,7 @@ public final class SandboxWorkspaceManager {
             if (workspace.state() == WorkspaceState.CLOSED
                     && workspace.closeCause().orElse(CloseCause.EXPLICIT) == CloseCause.IDLE) {
                 workspace = store.update(workspace.id(), workspace.version(), reopened(workspace, clock.instant()));
-                notices.add(RESET_NOTICE);
+                notices.add(workspace.sharedVolume().isPresent() ? RESET_KEPT_NOTICE : RESET_NOTICE);
                 reset = true;
                 emit(SandboxEvent.Type.WORKSPACE_REOPENED, workspace, null, "reopened after an idle close");
             } else if (workspace.state() == WorkspaceState.CLOSING) {
@@ -330,6 +396,14 @@ public final class SandboxWorkspaceManager {
             }
         }
 
+        /** What a new sandbox of this profile has lost of the one before it. */
+        private String gone(SandboxProfile profile) {
+            return profile.persistentRoot()
+                    ? "the files under " + SandboxBinding.DEFAULT_ROOT + " were kept on the workspace volume; the rest "
+                            + "of /workspace and shell state (cwd, exported variables) from before are gone"
+                    : "files under /workspace and shell state (cwd, exported variables) from before are gone";
+        }
+
         private void provisionNew(SandboxWorkspace workspace, SandboxSlot slot, SandboxProfile profile) {
             if (provisionings >= MAX_PROVISIONINGS_PER_CALL) {
                 throw new SandboxUnavailableException("the sandbox was lost again right after being recreated ("
@@ -351,13 +425,12 @@ public final class SandboxWorkspaceManager {
             // Counted once the claim is ours: a plain version conflict above is not a lost sandbox.
             provisionings++;
             if (slot != null && slot.state() == SlotState.TERMINATED && notices.isEmpty()) {
-                notices.add("the sandbox was recreated (generation " + next.generation() + "): files under "
-                        + "/workspace and shell state (cwd, exported variables) from before are gone");
+                notices.add("the sandbox was recreated (generation " + next.generation() + "): " + gone(profile));
             }
             reset |= slot != null && slot.state() == SlotState.TERMINATED;
             provisioned = true;
             // The stored slot, not the in-memory one: a store may round what it keeps (an Instant's precision).
-            create(claimed, claimed.slot(binding.slot()).orElseThrow(), profile);
+            create(claimed, claimed.slot(binding.slot()).orElseThrow(), profile, binding.actor);
         }
 
         private ConnectedSlot running(SandboxWorkspace workspace, SandboxSlot slot, SandboxProfile profile) {
@@ -367,7 +440,7 @@ public final class SandboxWorkspaceManager {
                 connection = connections.get(ref);
             } catch (SandboxNotFoundException e) {
                 activity(workspace, slot, profile).markLost();
-                notices.add("the sandbox was lost and has been recreated; /workspace was reset");
+                notices.add("the sandbox was lost and has been recreated; " + gone(profile));
                 reset = true;
                 return null;
             } catch (SandboxProviderException e) {
@@ -398,7 +471,7 @@ public final class SandboxWorkspaceManager {
                     log.info("Took over provisioning of {}/{} generation {} from {}", workspace.id(), slot.name(),
                             slot.generation(), claim);
                     provisioned = true;
-                    create(taken.get(), taken.get().slot(slot.name()).orElseThrow(), profile);
+                    create(taken.get(), taken.get().slot(slot.name()).orElseThrow(), profile, binding.actor);
                 }
                 return;
             }
@@ -486,8 +559,24 @@ public final class SandboxWorkspaceManager {
                 + "provisioned: " + failure.reason() + " [step " + failure.step() + "]; " + retry);
     }
 
-    /** Creates the claimed generation's sandbox, verifies it and marks it RUNNING (§2.1 step 5). */
-    private void create(SandboxWorkspace workspace, SandboxSlot slot, SandboxProfile profile) {
+    /**
+     * Creates the claimed generation's sandbox, verifies it and marks it RUNNING (§2.1 step 5). {@code actor}, when not
+     * {@code null}, is the management call's actor recorded on {@code PROVISIONED}.
+     */
+    private void create(SandboxWorkspace workspace, SandboxSlot slot, SandboxProfile profile, String actor) {
+        final List<VolumeMount> volumes;
+        if (profile.mountsWorkspaceVolume()) {
+            final Optional<VolumeRef> volume = assignVolume(workspace, slot);
+            if (volume.isEmpty()) {
+                log.debug("Lost the claim of slot {} of {} while assigning its volume", slot.name(), workspace.id());
+                return;
+            }
+            volumes = List.of(profile.persistentRoot()
+                    ? VolumeMount.of(volume.get(), SandboxBinding.DEFAULT_ROOT, false)
+                    : VolumeMount.of(volume.get(), SHARED_MOUNT, profile.sharedAccess() == SharedAccess.RO));
+        } else {
+            volumes = List.of();
+        }
         final Instant now = clock.instant();
         final String key = SandboxLabels.key(settings.deployment(), workspace.id().value(), workspace.incarnation(),
                 slot.name(), slot.generation());
@@ -496,7 +585,7 @@ public final class SandboxWorkspaceManager {
         final CreateSpec spec = CreateSpec.builder().key(key).image(profile.image()).platform(profile.platform())
                 .resources(profile.resources()).runtimeClass(profile.runtimeClass().orElse(null))
                 .egress(profile.egress().orElse(null)).credentials(profile.credentials())
-                .environment(profile.environment()).labels(labels)
+                .environment(profile.environment()).labels(labels).volumes(volumes)
                 .expiresAt(now.plus(profile.terminateAfter().orElseThrow())).build();
         final ProviderSandboxRef ref;
         try {
@@ -534,7 +623,55 @@ public final class SandboxWorkspaceManager {
             log.warn("Lost the RUNNING CAS after creating {} ({}); it is left to reconciliation", ref, key);
             return;
         }
-        emit(SandboxEvent.Type.PROVISIONED, running.get(), running.get().slot(slot.name()).orElseThrow(), key);
+        emit(SandboxEvent.Type.PROVISIONED, running.get(), running.get().slot(slot.name()).orElseThrow(), key, actor,
+                null);
+    }
+
+    /**
+     * The workspace's volume, recorded before the first sandbox that mounts it is created — so the janitor's volume
+     * reconciliation, which scans the records first, never takes a volume being created for an orphan (lifecycle
+     * §6.3). Its name is drawn from the incarnation it is first mounted in, so two nodes racing to assign it agree.
+     *
+     * @return the volume, or empty when the slot's claim was lost meanwhile
+     */
+    private Optional<VolumeRef> assignVolume(SandboxWorkspace workspace, SandboxSlot slot) {
+        if (workspace.sharedVolume().isPresent()) {
+            return workspace.sharedVolume();
+        }
+        final VolumeRef wanted = VolumeRef
+                .of(SandboxLabels.volumeName(settings.deployment(), workspace.id().value(), workspace.incarnation()));
+        return mutate(workspace.id(), current -> sameClaim(current, slot).isEmpty()
+                ? null
+                : current.sharedVolume().isPresent() ? current : current.toBuilder().sharedVolume(wanted).build())
+                .flatMap(SandboxWorkspace::sharedVolume);
+    }
+
+    /**
+     * Deletes a workspace's volume, best effort: one still mounted ({@link VolumeInUseException}) or a provider error
+     * is left to the janitor's volume reconciliation, which finds it unreferenced (lifecycle §6.3).
+     *
+     * @return whether it is gone
+     */
+    boolean deleteVolume(SandboxWorkspace workspace, VolumeRef volume, String cause, String actor) {
+        final Optional<SharedVolumes> volumes = provider.sharedVolumes();
+        if (volumes.isEmpty()) {
+            log.warn("Volume {} of {} cannot be deleted: the provider no longer advertises SHARED_VOLUME", volume,
+                    workspace.id());
+            return false;
+        }
+        try {
+            volumes.get().delete(volume);
+        } catch (VolumeInUseException e) {
+            log.info("Volume {} of {} is still mounted; the janitor deletes it once it is free", volume,
+                    workspace.id());
+            return false;
+        } catch (RuntimeException e) {
+            log.warn("Deleting volume {} of {} failed; the janitor retries: {}", volume, workspace.id(),
+                    e.getMessage());
+            return false;
+        }
+        emit(SandboxEvent.Type.VOLUME_DELETED, workspace, null, cause + ": " + volume.name(), actor, null);
+        return true;
     }
 
     /**
@@ -787,10 +924,17 @@ public final class SandboxWorkspaceManager {
         store.find(id).filter(stillClosing).ifPresent(current -> current.slots().values()
                 .forEach(slot -> slot.providerRef().ifPresent(this::destroyQuietly)));
         awaitSandboxesGone(id, stillClosing);
-        final Optional<SandboxWorkspace> closed = mutate(id,
-                current -> stillClosing.test(current)
-                        ? current.toBuilder().state(WorkspaceState.CLOSED).stateSince(clock.instant()).build()
-                        : null);
+        // A derived workspace's volume ends with the incarnation, as its sandboxes do; a managed workspace keeps its
+        // volume through close and reopen until it is purged (lifecycle §7.1 step 4). Forgotten either way — a volume
+        // whose delete failed is then unreferenced, and the janitor's volume reconciliation finishes it.
+        final Optional<VolumeRef> ending = store.find(id).filter(stillClosing)
+                .filter(current -> current.origin() == WorkspaceOrigin.DERIVED).flatMap(SandboxWorkspace::sharedVolume);
+        ending.ifPresent(volume -> deleteVolume(closing.get(), volume, "workspace close", actor));
+        final Optional<SandboxWorkspace> closed = mutate(id, current -> stillClosing.test(current)
+                ? current.toBuilder().state(WorkspaceState.CLOSED).stateSince(clock.instant()).sharedVolume(
+                        current.origin() == WorkspaceOrigin.DERIVED ? null : current.sharedVolume().orElse(null))
+                        .build()
+                : null);
         closed.ifPresent(w -> emit(SandboxEvent.Type.WORKSPACE_CLOSED, w, null,
                 w.closeCause().orElse(cause).name().toLowerCase(Locale.ROOT) + " close", actor, null));
         return closed.isPresent();
@@ -964,6 +1108,10 @@ public final class SandboxWorkspaceManager {
             throw new SandboxConfigurationException(List.of("a workspace shared with the tenant (access: tenant) needs "
                     + "allow-shared-workspaces: everyone attached to it shares one trust domain"));
         }
+        final Optional<SandboxWorkspace> earlier = request.externalRef().flatMap(ref -> findManaged(who, ref));
+        if (earlier.isPresent()) {
+            return repeatedCreate(earlier.get(), request, profile, who, actor);
+        }
         final int limit = settings.maxManagedPerOwner();
         if (limit != SandboxSettings.UNLIMITED && countManaged(who) >= limit) {
             throw new SandboxUnavailableException("this owner already has " + limit + " managed sandbox workspaces "
@@ -972,10 +1120,55 @@ public final class SandboxWorkspaceManager {
         final Instant now = clock.instant();
         final SandboxWorkspace created = store.createIfAbsent(SandboxWorkspace.builder().id(ManagedIds.generate())
                 .owner(who).origin(WorkspaceOrigin.MANAGED).name(request.name()).profile(profile)
-                .access(request.access().orElse(null)).state(WorkspaceState.OPEN).incarnation(newIncarnation())
-                .stateSince(now).quota(settings.quota()).createdAt(now).lastActivityAt(now).build());
-        emit(SandboxEvent.Type.WORKSPACE_CREATED, created, null, "created", actorOf(actor, who), null);
-        return provision(created.id(), who);
+                .access(request.access().orElse(null)).externalRef(request.externalRef().orElse(null))
+                .state(WorkspaceState.OPEN).incarnation(newIncarnation()).stateSince(now).quota(settings.quota())
+                .createdAt(now).lastActivityAt(now).build());
+        final String recorded = actorOf(actor, who);
+        emit(SandboxEvent.Type.WORKSPACE_CREATED, created, null, "created", recorded, null);
+        return provision(created.id(), who, recorded);
+    }
+
+    /**
+     * The managed workspace {@code owner} created with host reference {@code ref}, the oldest when a concurrent pair
+     * made two. Every record is checked against the scan again, as {@link #countManaged} does.
+     */
+    private Optional<SandboxWorkspace> findManaged(WorkspaceOwner owner, String ref) {
+        SandboxWorkspace oldest = null;
+        WorkspaceScan scan = WorkspaceScan.builder().owner(owner).origin(WorkspaceOrigin.MANAGED).externalRef(ref)
+                .build();
+        while (true) {
+            final List<SandboxWorkspace> page = store.scan(scan);
+            for (SandboxWorkspace workspace : page) {
+                if (scan.matches(workspace) && (oldest == null || workspace.createdAt().isBefore(oldest.createdAt()))) {
+                    oldest = workspace;
+                }
+            }
+            if (page.size() < scan.limit()) {
+                return Optional.ofNullable(oldest);
+            }
+            scan = scan.next(page.get(page.size() - 1).id());
+        }
+    }
+
+    /**
+     * A {@code create} repeated with a reference that already names a workspace (docs/design/workspace-sandbox-
+     * management.md §2.1): what the first call was asked for must match, or the second is a different request reusing
+     * the key. An OPEN workspace is provisioned — the retry of a first call whose provisioning failed or whose answer
+     * was lost — and a CLOSING or CLOSED one is returned as it is: a repeated create does not undo a close.
+     */
+    private WorkspaceView repeatedCreate(SandboxWorkspace earlier, CreateWorkspace request, String profile,
+            WorkspaceOwner who, Principal actor) {
+        final boolean same = earlier.name().orElse("").equals(request.name())
+                && earlier.profile().orElse(profile).equals(profile) && earlier.access().equals(request.access());
+        if (!same) {
+            throw new IllegalArgumentException(
+                    "external reference '" + request.externalRef().orElseThrow() + "' already names sandbox workspace "
+                            + earlier.id() + ", created with another name, profile or " + "access");
+        }
+        if (earlier.state() != WorkspaceState.OPEN) {
+            return view(earlier);
+        }
+        return provision(earlier.id(), who, actorOf(actor, who));
     }
 
     /**
@@ -1014,17 +1207,22 @@ public final class SandboxWorkspaceManager {
      *             when the workspace does not exist or the caller may not use it
      */
     public WorkspaceView provision(SandboxWorkspaceId id, Principal caller) {
-        return provision(id, callers.callerOf(Optional.ofNullable(caller)));
+        final WorkspaceOwner who = callers.callerOf(Optional.ofNullable(caller));
+        return provision(id, who, who.toString());
     }
 
-    private WorkspaceView provision(SandboxWorkspaceId id, WorkspaceOwner who) {
+    /**
+     * @param actor
+     *            recorded on {@code PROVISIONED}
+     */
+    private WorkspaceView provision(SandboxWorkspaceId id, WorkspaceOwner who, String actor) {
         final SandboxWorkspace found = store.find(id).orElseThrow(() -> doesNotExist(id));
         checkUse(found, who);
         // The created-with profile is required only for a slot yet to exist: one a definition's sandbox.profile built
         // first is accepted as it is, as connect accepts it for a binding that names none.
         final String required = found.slot(SandboxBinding.PRIMARY).isEmpty() ? found.profile().orElse(null) : null;
         try {
-            provisionSlot(id, SandboxBinding.PRIMARY, required, who);
+            provisionSlot(id, SandboxBinding.PRIMARY, required, who, actor);
         } catch (SandboxUnavailableException e) {
             throw new WorkspaceProvisioningException(id, e);
         }
@@ -1035,8 +1233,10 @@ public final class SandboxWorkspaceManager {
      * The {@link #connect} loop for a slot, with no command to run: admission, quota, create, verify, seed. The record
      * must exist ({@code mustExist}); the profile, when given, is the required one.
      */
-    private void provisionSlot(SandboxWorkspaceId id, String slot, String profile, WorkspaceOwner caller) {
-        connect(new Target(id, caller, caller, slot, Optional.ofNullable(profile), SandboxBinding.DEFAULT_ROOT, true));
+    private void provisionSlot(SandboxWorkspaceId id, String slot, String profile, WorkspaceOwner caller,
+            String actor) {
+        connect(new Target(id, caller, caller, slot, Optional.ofNullable(profile), SandboxBinding.DEFAULT_ROOT, true)
+                .actedBy(actor));
     }
 
     /**
@@ -1083,6 +1283,7 @@ public final class SandboxWorkspaceManager {
                     + "have been reopened); it was kept", e);
         }
         emit(SandboxEvent.Type.WORKSPACE_PURGED, workspace, null, "purged", acting.actor(), null);
+        workspace.sharedVolume().ifPresent(volume -> deleteVolume(workspace, volume, "purge", acting.actor()));
         try {
             sessionOptions.deleteByWorkspace(id);
         } catch (RuntimeException e) {
@@ -1126,7 +1327,8 @@ public final class SandboxWorkspaceManager {
     public Page<WorkspaceView, SandboxWorkspaceId> listOwned(Principal caller, WorkspaceQuery query) {
         final WorkspaceOwner who = callers.callerOf(Optional.ofNullable(caller));
         return listing(WorkspaceScan.builder().owner(who).origin(query.origin().orElse(null)).states(query.states())
-                .afterId(query.after().orElse(null)).limit(query.limit()).build(), query.namePrefix());
+                .externalRef(query.externalRef().orElse(null)).afterId(query.after().orElse(null)).limit(query.limit())
+                .build(), query.namePrefix());
     }
 
     /**
@@ -1777,7 +1979,8 @@ public final class SandboxWorkspaceManager {
         Objects.requireNonNull(query, "query must not be null");
         return listing(WorkspaceScan.builder().states(query.states()).origin(query.origin().orElse(null))
                 .tenant(query.tenant().orElse(null)).owner(query.owner().orElse(null))
-                .afterId(query.after().orElse(null)).limit(query.limit()).build(), query.namePrefix());
+                .externalRef(query.externalRef().orElse(null)).afterId(query.after().orElse(null)).limit(query.limit())
+                .build(), query.namePrefix());
     }
 
     /**
@@ -1790,6 +1993,55 @@ public final class SandboxWorkspaceManager {
      */
     public Optional<WorkspaceView> adminDescribe(SandboxWorkspaceId id) {
         return store.find(id).map(this::view);
+    }
+
+    /**
+     * <b>Internal.</b> Public only for use across this library's packages: not supported API, and it may change in
+     * any release. Use {@code SandboxAdministration}.
+     *
+     * @param ids
+     *            the workspaces
+     * @return the views of those that exist, by id
+     */
+    public Map<SandboxWorkspaceId, WorkspaceView> adminDescribeAll(Collection<SandboxWorkspaceId> ids) {
+        return visibleViews(ids, workspace -> true);
+    }
+
+    /**
+     * Several workspaces as {@code caller} may see them: one that does not exist and one the caller may not use are
+     * both left out, alike (docs/design/workspace-sandbox-binding.md §8).
+     *
+     * <p>
+     * <b>Internal.</b> Public only for use across this library's packages: not supported API, and it may change in
+     * any release.
+     *
+     * @param ids
+     *            the workspaces
+     * @param caller
+     *            the principal asking
+     * @return the views, by id
+     */
+    public Map<SandboxWorkspaceId, WorkspaceView> describeAll(Collection<SandboxWorkspaceId> ids, Principal caller) {
+        final WorkspaceOwner who = callers.callerOf(Optional.ofNullable(caller));
+        return visibleViews(ids, workspace -> mayUse(workspace, who));
+    }
+
+    private Map<SandboxWorkspaceId, WorkspaceView> visibleViews(Collection<SandboxWorkspaceId> ids,
+            Predicate<SandboxWorkspace> visible) {
+        Objects.requireNonNull(ids, "ids must not be null");
+        if (ids.size() > WorkspaceQuery.MAX_LIMIT) {
+            throw new IllegalArgumentException(
+                    "at most " + WorkspaceQuery.MAX_LIMIT + " workspaces per call, got " + ids.size());
+        }
+        final Set<SandboxWorkspaceId> asked = Set.copyOf(ids);
+        final Map<SandboxWorkspaceId, WorkspaceView> views = new TreeMap<>();
+        for (SandboxWorkspace workspace : store.findAll(asked)) {
+            // A store's findAll that returns more than asked must not widen what the caller sees.
+            if (asked.contains(workspace.id()) && visible.test(workspace)) {
+                views.put(workspace.id(), view(workspace));
+            }
+        }
+        return Collections.unmodifiableMap(views);
     }
 
     /**
@@ -1929,9 +2181,43 @@ public final class SandboxWorkspaceManager {
         // principal it once accepted (require-principal turned on, an allowed system principal removed).
         callers.callerOf(Optional.ofNullable(principalOf(before.owner())));
         reopen(id, acting);
+        return provisionAsOwner(id, acting);
+    }
+
+    /**
+     * Provisions {@code primary} as the workspace's owner — the use check inside connect then always passes, as an
+     * operator's call must — recording the operator as the actor.
+     */
+    private WorkspaceView provisionAsOwner(SandboxWorkspaceId id, Acting acting) {
         final SandboxWorkspace found = store.find(id).orElseThrow(() -> doesNotExist(id));
-        // As its owner: the use check inside connect then always passes, as an operator's call must.
-        return provision(id, found.owner());
+        return provision(id, found.owner(), acting.actor());
+    }
+
+    /**
+     * Provisions any workspace's {@code primary} slot — the operator's retry after a failed create on behalf of
+     * (docs/design/workspace-sandbox-management.md §4.5) — respecting the recorded failure's backoff, as the owner's
+     * {@link #provision(SandboxWorkspaceId, Principal)} does. The owner passes the principal gate first, as
+     * {@link #adminReopen} checks it.
+     *
+     * <p>
+     * <b>Internal.</b> Public only for use across this library's packages: not supported API, and it may change in
+     * any release. Use {@code SandboxAdministration}.
+     *
+     * @param id
+     *            the workspace
+     * @param actor
+     *            the operator, recorded on {@code PROVISIONED}
+     * @return the workspace, {@code primary} RUNNING
+     * @throws WorkspaceProvisioningException
+     *             when provisioning failed
+     * @throws SandboxUnavailableException
+     *             when the workspace does not exist
+     */
+    public WorkspaceView adminProvision(SandboxWorkspaceId id, Principal actor) {
+        final Acting acting = administrator(actor);
+        final SandboxWorkspace found = store.find(id).orElseThrow(() -> doesNotExist(id));
+        callers.callerOf(Optional.ofNullable(principalOf(found.owner())));
+        return provision(id, found.owner(), acting.actor());
     }
 
     /** @return the principal an owner was recorded from; {@code null} for an {@code anonymous} owner */

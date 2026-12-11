@@ -65,7 +65,9 @@ public final class SandboxHarness implements AutoCloseable {
     public final WorkspaceSandbox sandbox;
 
     private SandboxHarness(Builder builder) {
-        this.local = builder.local != null ? builder.local : LocalProcessSandboxProvider.builder().clock(clock).build();
+        this.local = builder.local != null
+                ? builder.local
+                : LocalProcessSandboxProvider.builder().clock(clock).sharedVolumes(builder.sharedVolumes).build();
         this.faults = new FaultInjectingSandboxProvider(builder.decorator.apply(local, clock));
         this.store = builder.store != null ? builder.store : new InMemorySandboxWorkspaceStore();
         this.sessionOptions = builder.sessionOptions != null
@@ -255,6 +257,14 @@ public final class SandboxHarness implements AutoCloseable {
 
         public Builder sessionOptions(SessionOptionsStore sessionOptions) {
             this.sessionOptions = sessionOptions;
+            return this;
+        }
+
+        private boolean sharedVolumes;
+
+        /** The local provider advertises {@code SHARED_VOLUME}, with volumes as host directories. */
+        public Builder sharedVolumes() {
+            this.sharedVolumes = true;
             return this;
         }
 

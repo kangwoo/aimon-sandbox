@@ -121,6 +121,29 @@ final class ShellWrapper {
     /** Exit code of the outer wrapper when the in-sandbox lock stayed busy for the lock wait. */
     static final int LOCK_BUSY_EXIT = 75;
 
+    /** {@link #takeover}: the recorded holder was killed; the lock is free once the kernel reaps it. */
+    static final int TAKEOVER_KILLED_EXIT = 0;
+    /** {@link #takeover}: no usable owner record; nothing to take over. */
+    static final int TAKEOVER_NO_OWNER_EXIT = 3;
+    /** {@link #takeover}: the owner record is this node's — its own lock wait, never another node's. */
+    static final int TAKEOVER_SELF_EXIT = 4;
+    /** {@link #takeover}: the holder's node wrote its lock heartbeat recently: it is alive. */
+    static final int TAKEOVER_ALIVE_EXIT = 5;
+    /** {@link #takeover}: the recorded process is gone or is another process now: the lock is free or freeing. */
+    static final int TAKEOVER_GONE_EXIT = 6;
+    /** {@link #takeover}: the holder's identity cannot be checked (no start time recorded): it is left alone. */
+    static final int TAKEOVER_UNVERIFIABLE_EXIT = 7;
+
+    /**
+     * The start-time token of process {@code $1}, the same on the writing and the checking side: {@code /proc}'s
+     * start time in clock ticks where there is a {@code /proc} (every image under the image contract), else
+     * {@code ps}'s start time with its blanks folded (a host without {@code /proc}: the local provider's tests). A
+     * pid alone could have been reused by another process since.
+     */
+    private static final String START_TOKEN = "__aimon_start() { if [ -r \"/proc/$1/stat\" ]; then "
+            + "awk '{print $22}' \"/proc/$1/stat\" 2>/dev/null; else ps -o lstart= -p \"$1\" 2>/dev/null "
+            + "| awk '{$1=$1; print}'; fi; }\n";
+
     /** Exit code of the outer wrapper when it could not create the state directory. */
     static final int SETUP_FAILED_EXIT = 70;
 
@@ -433,7 +456,8 @@ final class ShellWrapper {
         s.append("exec 9>\"$d/lock\"\n");
         s.append("flock -w ").append(Math.max(1, (in.lockWait.toMillis() + 999) / 1000)).append(" 9 || exit ")
                 .append(LOCK_BUSY_EXIT).append('\n');
-        s.append("s=-; [ -r \"/proc/$$/stat\" ] && s=$(awk '{print $22}' \"/proc/$$/stat\" 2>/dev/null)\n");
+        s.append(START_TOKEN);
+        s.append("s=$(__aimon_start $$); [ -n \"$s\" ] || s=-\n");
         s.append("printf '%s %s %s\\n' ").append(quote(in.nodeId)).append(" \"$$\" \"${s:--}\" > \"$d/owner\"\n");
         if (in.privateDirectory != null) {
             // Once the lock is held: the run's files exist for the run, not through the lock wait or a busy lock.
@@ -447,6 +471,48 @@ final class ShellWrapper {
             appendWatchdogStop(s);
         }
         return epilogue(s, in);
+    }
+
+    /**
+     * The takeover check of docs/design/workspace-sandbox-shell.md §3.4, run in its own exec when a foreground
+     * command found the shell's lock busy for the whole lock wait. It decides on the sandbox's clock — the age of the
+     * owner record and of the holder node's lock heartbeat file, by their modification times — so no two nodes'
+     * clocks are compared. It kills only a holder whose node let the heartbeat go stale and whose process is still
+     * the one recorded (pid and start time): the wrapper's whole process group when the wrapper leads it, which every
+     * provider's exec does, else the wrapper alone. The lock is the kernel's: it is free once the wrapper is gone.
+     *
+     * @param directory
+     *            the shell directory
+     * @param nodeId
+     *            this node's id
+     * @param stale
+     *            how old the newer of the owner record and the holder's heartbeat must be for the holder's node to
+     *            count as dead
+     * @return the script; its exit code is one of the {@code TAKEOVER_*} constants
+     */
+    static String takeover(String directory, String nodeId, Duration stale) {
+        final StringBuilder s = new StringBuilder();
+        s.append(START_TOKEN);
+        s.append("d=").append(quote(directory)).append('\n');
+        s.append("[ -r \"$d/owner\" ] || exit ").append(TAKEOVER_NO_OWNER_EXIT).append('\n');
+        s.append("read -r n p s < \"$d/owner\" || exit ").append(TAKEOVER_NO_OWNER_EXIT).append('\n');
+        s.append("case \"$p\" in ''|*[!0-9]*) exit ").append(TAKEOVER_NO_OWNER_EXIT).append(";; esac\n");
+        s.append("[ \"$n\" = ").append(quote(nodeId)).append(" ] && exit ").append(TAKEOVER_SELF_EXIT).append('\n');
+        // date -r FILE prints a file's modification time with GNU and BSD date alike.
+        s.append("t=$(date -r \"$d/owner\" +%s 2>/dev/null) || exit ").append(TAKEOVER_NO_OWNER_EXIT).append('\n');
+        s.append("if [ -r \"$d/heartbeat\" ] && read -r hn hm < \"$d/heartbeat\" && [ \"$hn\" = \"$n\" ]; then\n");
+        s.append("  h=$(date -r \"$d/heartbeat\" +%s 2>/dev/null) && [ \"$h\" -gt \"$t\" ] && t=$h\n");
+        s.append("fi\n");
+        s.append("[ $(( $(date +%s) - t )) -lt ").append(Math.max(1, stale.toSeconds())).append(" ] && exit ")
+                .append(TAKEOVER_ALIVE_EXIT).append('\n');
+        s.append("[ \"$s\" = - ] && exit ").append(TAKEOVER_UNVERIFIABLE_EXIT).append('\n');
+        s.append("[ \"$(__aimon_start \"$p\")\" = \"$s\" ] || exit ").append(TAKEOVER_GONE_EXIT).append('\n');
+        s.append("g=; if [ -r \"/proc/$p/stat\" ]; then g=$(awk '{print $5}' \"/proc/$p/stat\" 2>/dev/null); else "
+                + "g=$(ps -o pgid= -p \"$p\" 2>/dev/null | awk '{print $1}'); fi\n");
+        s.append("if [ \"$g\" = \"$p\" ]; then kill -KILL -- \"-$p\" 2>/dev/null; "
+                + "else kill -KILL \"$p\" 2>/dev/null; fi\n");
+        s.append("exit ").append(TAKEOVER_KILLED_EXIT).append('\n');
+        return s.toString();
     }
 
     /**

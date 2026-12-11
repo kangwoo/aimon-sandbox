@@ -17,6 +17,7 @@ public final class WorkspaceQuery {
     private final Set<WorkspaceState> states;
     private final WorkspaceOrigin origin;
     private final String namePrefix;
+    private final String externalRef;
     private final SandboxWorkspaceId after;
     private final int limit;
 
@@ -26,6 +27,7 @@ public final class WorkspaceQuery {
                 : Set.copyOf(builder.states);
         this.origin = builder.origin;
         this.namePrefix = builder.namePrefix;
+        this.externalRef = builder.externalRef;
         this.after = builder.after;
         if (builder.limit < 1 || builder.limit > MAX_LIMIT) {
             throw new IllegalArgumentException("limit must be 1.." + MAX_LIMIT + ", got " + builder.limit);
@@ -53,6 +55,11 @@ public final class WorkspaceQuery {
         return Optional.ofNullable(namePrefix);
     }
 
+    /** @return include only the workspace {@code create} was given this host reference for */
+    public Optional<String> externalRef() {
+        return Optional.ofNullable(externalRef);
+    }
+
     /** @return the page starts after this id */
     public Optional<SandboxWorkspaceId> after() {
         return Optional.ofNullable(after);
@@ -68,6 +75,7 @@ public final class WorkspaceQuery {
         private Set<WorkspaceState> states = Set.of();
         private WorkspaceOrigin origin;
         private String namePrefix;
+        private String externalRef;
         private SandboxWorkspaceId after;
         private int limit = 100;
 
@@ -86,6 +94,11 @@ public final class WorkspaceQuery {
 
         public Builder namePrefix(String namePrefix) {
             this.namePrefix = namePrefix;
+            return this;
+        }
+
+        public Builder externalRef(String externalRef) {
+            this.externalRef = externalRef;
             return this;
         }
 

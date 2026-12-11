@@ -39,6 +39,12 @@ public final class SlotChoice {
      */
     public static final String UNATTACHED_ATTRIBUTE = "sandbox.unattached";
 
+    /**
+     * The tenant an execution acts in, set by a host as {@code environment.sandbox.tenant}
+     * ({@link SandboxRequestAttributes#TENANT}); only a request carries it, never a definition.
+     */
+    public static final String TENANT_ATTRIBUTE = "sandbox.tenant";
+
     private static final Pattern SLOT_NAME = Pattern.compile("^[a-z][a-z0-9-]{0,30}$");
 
     private final String slot;

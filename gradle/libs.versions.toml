@@ -51,6 +51,10 @@ mockito = "5.24.0"
 # §16). 2.x is the line that speaks to Docker Engine 29's minimum API version.
 testcontainers = "2.0.5"
 
+# The optional Spring Boot starter compiles against aimon-core's own Spring Boot baseline (aimon-core's catalog pins
+# the same 4.1 line), so a host that runs both starters has one Spring Boot on its classpath.
+spring-boot = "4.1.2"
+
 checkstyle = "10.12.5"
 spotless = "8.10.3"
 maven-publish = "0.37.0"
@@ -62,6 +66,11 @@ aimon-code-engine-testkit = { module = "at.aimon.core:aimon-code-engine-testkit"
 slf4j-api = { module = "org.slf4j:slf4j-api", version.ref = "slf4j" }
 slf4j-simple = { module = "org.slf4j:slf4j-simple", version.ref = "slf4j" }
 jackson-databind = { module = "com.fasterxml.jackson.core:jackson-databind", version.ref = "jackson" }
+
+spring-boot-autoconfigure = { module = "org.springframework.boot:spring-boot-autoconfigure", version.ref = "spring-boot" }
+spring-boot-configuration-processor = { module = "org.springframework.boot:spring-boot-configuration-processor", version.ref = "spring-boot" }
+spring-boot-autoconfigure-processor = { module = "org.springframework.boot:spring-boot-autoconfigure-processor", version.ref = "spring-boot" }
+spring-boot-test = { module = "org.springframework.boot:spring-boot-test", version.ref = "spring-boot" }
 
 jetbrains-annotations = { module = "org.jetbrains:annotations", version = "26.1.0" }
 lombok = { module = "org.projectlombok:lombok", version.ref = "lombok" }

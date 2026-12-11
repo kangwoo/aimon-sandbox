@@ -55,7 +55,24 @@ public final class SandboxJanitor implements AutoCloseable {
     private final SandboxScheduler scheduler;
     private final SandboxSettings settings;
     private final SandboxReconciler reconciler;
+    private final VolumeReconciler volumes;
+    private final Gate gate;
     private SandboxScheduler.Cancellable task;
+
+    /**
+     * Whether this node's scheduled pass runs now (docs/design/workspace-sandbox-lifecycle.md §6.4). Janitors on every
+     * node are safe — that is the default and needs no gate. A host that wants one janitor anyway (to save the
+     * duplicate provider listings of a large deployment) answers from its own leader election or scheduler lock.
+     * Asked before every scheduled pass, never by {@link #runOnce()}; a gate that throws skips the pass.
+     */
+    @FunctionalInterface
+    public interface Gate {
+        /** Every pass runs. */
+        Gate ALWAYS = () -> true;
+
+        /** @return whether this node runs the pass now */
+        boolean mayRun();
+    }
 
     /**
      * <p>
@@ -68,10 +85,28 @@ public final class SandboxJanitor implements AutoCloseable {
      *            runs the loop every {@code janitor.interval} once {@linkplain #start() started}
      */
     public SandboxJanitor(SandboxWorkspaceManager manager, SandboxScheduler scheduler) {
+        this(manager, scheduler, Gate.ALWAYS);
+    }
+
+    /**
+     * <p>
+     * <b>Internal.</b> Public only for use across this library's packages: not supported API, and it may change in
+     * any release.
+     *
+     * @param manager
+     *            the manager whose close path this uses
+     * @param scheduler
+     *            runs the loop every {@code janitor.interval} once {@linkplain #start() started}
+     * @param gate
+     *            asked before every scheduled pass
+     */
+    public SandboxJanitor(SandboxWorkspaceManager manager, SandboxScheduler scheduler, Gate gate) {
         this.manager = Objects.requireNonNull(manager, "manager must not be null");
         this.scheduler = Objects.requireNonNull(scheduler, "scheduler must not be null");
+        this.gate = Objects.requireNonNull(gate, "gate must not be null");
         this.settings = manager.settings();
         this.reconciler = new SandboxReconciler(manager);
+        this.volumes = new VolumeReconciler(manager);
     }
 
     /**
@@ -81,12 +116,25 @@ public final class SandboxJanitor implements AutoCloseable {
      */
     public synchronized SandboxJanitor start() {
         if (task == null) {
-            task = scheduler.scheduleAtFixedRate(this::runOnce, settings.janitorInterval());
+            task = scheduler.scheduleAtFixedRate(this::scheduledPass, settings.janitorInterval());
         }
         return this;
     }
 
-    /** One pass over every item; safe to call directly (tests do). */
+    private void scheduledPass() {
+        final boolean run;
+        try {
+            run = gate.mayRun();
+        } catch (RuntimeException e) {
+            log.warn("The janitor gate failed; this pass is skipped: {}", e.getMessage(), e);
+            return;
+        }
+        if (run) {
+            runOnce();
+        }
+    }
+
+    /** One pass over every item; safe to call directly (tests do), and on several nodes at once. */
     public void runOnce() {
         final Instant now = manager.clock().instant();
         forEach(Set.of(WorkspaceState.OPEN), workspace -> enforceIdle(workspace, now));
@@ -100,6 +148,11 @@ public final class SandboxJanitor implements AutoCloseable {
             log.warn("Sweeping exec shell directories failed: {}", e.getMessage(), e);
         }
         reconciler.reconcile(manager.clock().instant());
+        try {
+            volumes.reconcile(manager.clock().instant());
+        } catch (RuntimeException e) {
+            log.warn("Volume reconciliation failed: {}", e.getMessage(), e);
+        }
     }
 
     private void forEach(Set<WorkspaceState> states, Consumer<SandboxWorkspace> action) {

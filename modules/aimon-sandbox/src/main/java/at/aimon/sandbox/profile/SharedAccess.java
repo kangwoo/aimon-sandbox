@@ -12,6 +12,6 @@ public enum SharedAccess {
     /** Read-only: fetch, never push. */
     RO,
 
-    /** Not mounted (the default; the only value implementation step 3 accepts). */
+    /** Not mounted (the default). */
     NONE
 }

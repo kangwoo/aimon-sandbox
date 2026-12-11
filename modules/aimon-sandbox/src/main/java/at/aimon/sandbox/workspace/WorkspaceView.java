@@ -19,6 +19,8 @@ public final class WorkspaceView {
     private final WorkspaceOwner owner;
     private final WorkspaceOrigin origin;
     private final SandboxSettings.WorkspaceAccess access;
+    private final String externalRef;
+    private final String volume;
     private final WorkspaceState state;
     private final CloseCause closeCause;
     private final Instant createdAt;
@@ -31,6 +33,8 @@ public final class WorkspaceView {
         this.owner = workspace.owner();
         this.origin = workspace.origin();
         this.access = workspace.access().orElse(deploymentAccess);
+        this.externalRef = workspace.externalRef().orElse(null);
+        this.volume = workspace.sharedVolume().map(ref -> ref.name()).orElse(null);
         this.state = workspace.state();
         this.closeCause = workspace.closeCause().orElse(null);
         this.createdAt = workspace.createdAt();
@@ -76,6 +80,19 @@ public final class WorkspaceView {
     /** @return the effective access mode: the record's own, else the deployment's */
     public SandboxSettings.WorkspaceAccess access() {
         return access;
+    }
+
+    /** @return the host's reference {@code create} was given; never shown to the model */
+    public Optional<String> externalRef() {
+        return Optional.ofNullable(externalRef);
+    }
+
+    /**
+     * @return the name of the workspace volume (docs/design/workspace-sandbox-filesystem.md §8.5), once a sandbox of a
+     *         profile that mounts one was created; a managed workspace keeps it until purged
+     */
+    public Optional<String> volume() {
+        return Optional.ofNullable(volume);
     }
 
     /** @return the lifecycle state */

@@ -153,6 +153,19 @@ final class SandboxShell implements VirtualShell {
 
     static final String KILLED_NOTICE = "the command was killed; its cd/export were not applied";
 
+    /** The notice of a command that ran after taking the shell over from a dead node (§3.4). */
+    static final String TAKEN_OVER_NOTICE = "the previous command in this shell, from another node that stopped "
+            + "responding, was terminated; its cd/export were not applied";
+
+    /** How long the takeover check may take; it reads two files and signals one process group. */
+    private static final Duration TAKEOVER_TIMEOUT = Duration.ofSeconds(15);
+
+    /**
+     * How many lock heartbeat intervals a holder's node may miss before it counts as dead (§3.4): one late write is
+     * load, three in a row is a node that is gone.
+     */
+    static final int MISSED_HEARTBEATS = 3;
+
     static final String CANCELLED_MESSAGE = "the command was cancelled and killed";
 
     static final String CANCELLED_BEFORE_START_MESSAGE = "the command was cancelled before it started";
@@ -297,8 +310,67 @@ final class SandboxShell implements VirtualShell {
                 // Tripped while provisioning or waiting for the lock: neither wait is aborted, the command is.
                 throw cancelledBeforeStart();
             }
-            return run(slot, plan, options);
+            try {
+                return run(slot, plan, options);
+            } catch (LockBusyException busy) {
+                // Another node held the shell for the whole lock wait (§3.4): take it over when that node is dead,
+                // then run once more — a fresh plan, the first one's run files are gone. Never a loop: a second busy
+                // lock is the answer.
+                final int takeover = takeOver(slot);
+                if (takeover != ShellWrapper.TAKEOVER_KILLED_EXIT && takeover != ShellWrapper.TAKEOVER_GONE_EXIT) {
+                    throw busy;
+                }
+                if (cancellation.isCancelled()) {
+                    throw cancelledBeforeStart();
+                }
+                final ShellCommandResult result = run(slot, plan(text, options, true, listener), options);
+                return takeover == ShellWrapper.TAKEOVER_KILLED_EXIT ? withNotice(result, TAKEN_OVER_NOTICE) : result;
+            }
         }
+    }
+
+    /** A foreground command's lock stayed busy for the whole lock wait: another node holds the shell. */
+    private static final class LockBusyException extends ShellExecutionException {
+        private static final long serialVersionUID = 1L;
+
+        private LockBusyException(String message) {
+            super(message, null, "", "", false, List.of());
+        }
+    }
+
+    /**
+     * Runs the takeover check (§3.4) and answers its exit code; any failure to run it answers "alive", which leaves
+     * the busy answer in place.
+     */
+    private int takeOver(ConnectedSlot slot) {
+        final String directory = ShellWrapper.directory(binding.shellKey().directoryName());
+        final Duration stale = settings.activityWriteInterval().multipliedBy(MISSED_HEARTBEATS);
+        final ExecSpec spec = ExecSpec.builder().command(ShellWrapper.takeover(directory, settings.nodeId(), stale))
+                .workingDirectory(ShellWrapper.EXEC_DIRECTORY).timeout(TAKEOVER_TIMEOUT).maxCaptureBytes(4096).build();
+        try {
+            final int exit = slot.connection().run(spec, OutputSink.DISCARD).await(TAKEOVER_TIMEOUT).exitCode();
+            if (exit == ShellWrapper.TAKEOVER_KILLED_EXIT) {
+                log.warn("Took over shell {} of {}: the node holding it let its lock heartbeat go stale for {}",
+                        binding.shellKey().value(), slot.ref(), stale);
+            } else if (exit == ShellWrapper.TAKEOVER_UNVERIFIABLE_EXIT) {
+                log.warn("Shell {} of {} is held by a node that looks dead, but its process records no start time; "
+                        + "it is left alone", binding.shellKey().value(), slot.ref());
+            }
+            return exit;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return ShellWrapper.TAKEOVER_ALIVE_EXIT;
+        } catch (RuntimeException e) {
+            log.debug("The takeover check of shell {} failed: {}", binding.shellKey().value(), e.toString());
+            return ShellWrapper.TAKEOVER_ALIVE_EXIT;
+        }
+    }
+
+    private static ShellCommandResult withNotice(ShellCommandResult result, String notice) {
+        final List<String> notices = new ArrayList<>(result.notices());
+        notices.add(notice);
+        return new ShellCommandResult(result.exitCode(), result.stdout(), result.stderr(), result.duration(),
+                result.outputTruncated(), notices);
     }
 
     /**
@@ -827,7 +899,7 @@ final class SandboxShell implements VirtualShell {
             throw timeout(files, run, outcome);
         }
         if (run.foreground && outcome.exitCode() == ShellWrapper.LOCK_BUSY_EXIT) {
-            throw new ShellExecutionException(busyLockMessage(slot), null, "", "", false, List.of());
+            throw new LockBusyException(busyLockMessage(slot));
         }
         if (run.privateDirectory != null && outcome.exitCode() == ShellWrapper.RUN_FILES_TAMPERED_EXIT) {
             throw tampered();

@@ -82,9 +82,13 @@ class SandboxStartupValidatorTest {
     }
 
     @Test
-    void sharedAccessAndSeedAreRejectedUntilStepFive() {
+    void theWorkspaceVolumeNeedsSharedVolumeAndIsMountedOnceAndSeedIsStillRejected() {
         assertThat(violations(local().sharedAccess(SharedAccess.RW).build()))
-                .anyMatch(v -> v.contains("shared-access rw"));
+                .anyMatch(v -> v.contains("does not advertise [SHARED_VOLUME]"));
+        assertThat(violations(local().persistentRoot(true).build()))
+                .anyMatch(v -> v.contains("does not advertise [SHARED_VOLUME]"));
+        assertThat(violations(local().persistentRoot(true).sharedAccess(SharedAccess.RO).build()))
+                .anyMatch(v -> v.contains("mounted once"));
         assertThat(violations(local().seed(SeedSpec.git("https://x/r.git", null, null)).build()))
                 .anyMatch(v -> v.contains("seed is not supported"));
     }

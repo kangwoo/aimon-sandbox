@@ -6,6 +6,55 @@ behaviour; each such release lists what to change under "Upgrading".
 
 ## [Unreleased]
 
+### Added
+
+- **Workspace volumes.** A profile's `persistentRoot` mounts the workspace's volume read-write at the root
+  `/workspace/repo`: the working tree outlives every sandbox of the slot (`terminate-after`, a loss, an operator's
+  terminate), while the rest of `/workspace` and the shell state start fresh. `sharedAccess` `rw`/`ro` is no longer
+  refused at startup and mounts the volume at `/shared`. Both need `SHARED_VOLUME` and exclude each other. A managed
+  workspace keeps its volume through close and reopen until `purge`; a derived workspace's volume ends with its close.
+  The janitor reclaims every volume of the deployment that no record names, including claims left by failed creates
+  ([design](docs/design/workspace-sandbox-filesystem.md) §8.5, [lifecycle](docs/design/workspace-sandbox-lifecycle.md)
+  §6.3).
+- **Built-in volume reclaimers** for OpenSandbox: `KubernetesVolumeReclaimer` (PVCs, `inCluster(namespace)`) and
+  `DockerVolumeReclaimer` (named volumes over a TCP endpoint), and `OpenSandboxProviderConfig.volumeClaim(storageClass,
+  storage, accessMode)` for new claims.
+- **Taking a shell over from a dead node.** A foreground command that finds the shell held by another node whose lock
+  heartbeat is older than `3 × activity-write-interval` kills the recorded holder (pid and start time verified) and runs
+  once more, with a notice ([design](docs/design/workspace-sandbox-shell.md) §3.4).
+- **`MultiNodeStoreContract`** in the testkit: three nodes on the host's stores racing connects, idle closes, LOST
+  confirmation, orphan reclaim and shell takeover. The janitor's multi-node contract is written down
+  ([lifecycle](docs/design/workspace-sandbox-lifecycle.md) §6.4), and `WorkspaceSandbox.Builder.janitorGate(...)` runs
+  the scheduled janitor on chosen nodes only.
+- **`SandboxRecordCodec`**: the versioned JSON form of both store records, so a host's store keeps one body column and
+  no longer maps fields by hand; the store contracts check that every field round-trips (`SandboxTestRecords`).
+- **A tenant the host names**: the request attribute `environment.sandbox.tenant`
+  (`SandboxRequestAttributes.tenant(...)`) and `SandboxWorkspaces.inTenant(...)` / `SandboxAdministration.inTenant(...)`,
+  checked by the new `SandboxTenantResolver.resolve(principal, requested)` — which accepts only the principal's own
+  tenant unless the host overrides it with a membership check.
+- **Host reference and repeatable create**: `CreateWorkspace.externalRef(...)`, recorded, shown on `WorkspaceView` and
+  filterable in both listings; a second `create` by the same owner with the same reference returns the first workspace
+  (and retries its provisioning).
+- `SandboxAdministration.provision(id, actor)` — the operator's retry of a failed create on behalf of; the actor is now
+  recorded on `PROVISIONED` for every management call.
+- Batch reads: `SandboxAdministration.workspaces(ids)`, `SandboxWorkspaces.describe(ids, caller)` and the store's
+  `findAll(ids)` (a default method).
+- `WorkspaceSandbox.reloadProfiles(profiles, defaultProfile)`: replaces the profiles at runtime after the startup
+  checks ([configuration](docs/design/workspace-sandbox-configuration.md) §3.3).
+- **`aimon-sandbox-spring-boot-starter`**: `aimon.sandbox.*` properties, the OpenSandbox provider from properties, and
+  the beans aimon-core's starter picks up ([guide](docs/guide/aimon-core-integration.md) §2.3).
+
+### Upgrading
+
+- **A custom `SandboxWorkspaceStore` must persist `externalRef`** and should honour `WorkspaceScan.externalRef()`.
+  Better: keep `SandboxRecordCodec`'s body and stop mapping fields. The updated contracts fail a store that drops any
+  field.
+- **`sharedAccess` other than `none` starts now** where it used to be refused — on a provider that advertises
+  `SHARED_VOLUME`.
+- **A request naming `environment.sandbox.tenant`** is checked by `SandboxTenantResolver.resolve(principal, requested)`;
+  the default refuses any tenant but the principal's own. A fork now resolves its caller in its parent's tenant.
+- The shell owner record (`/workspace/.aimon-shell/*/owner`) carries `ps -o lstart` where there is no `/proc`.
+
 ### Changed
 
 - `OpenSandboxProvider.extendExpiry` extends a paused sandbox like any other instead of refusing it with a permanent

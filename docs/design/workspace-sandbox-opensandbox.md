@@ -37,7 +37,7 @@ OpenSandbox 를 어떻게 부르고, 서버가 실제로 어떻게 동작하며,
 | `FILES` | 늘 | execd files API. `stat` 의 mtime 은 나노초이고 해시 · etag 는 없다 — mtime 만으로 변경 감지 계약([프로바이더 §3.1](workspace-sandbox-provider.md))을 지킨다. 쓰기는 임시 이름에 올린 뒤 옮긴다(§4.6). 공유 볼륨(NFS)의 mtime 해상도는 공유 볼륨과 함께 다시 본다(계획 — 구현 단계 5) |
 | `EXPIRY` | 늘 | 생성의 `timeout`(상대 초, 최소 60)과 `renew-expiration`(절대 시각). 서버 상한 `max_sandbox_timeout_seconds` 는 API 로 읽을 수 없어 `maxExpiry` 로 선언한다. 만료는 즉시 삭제이고 idle 타임아웃이 아니다. 서버가 지키지 않는 규칙은 프로바이더가 지킨다(§3.1, §4.3) |
 | `PAUSE_RESUME` | 광고하지 않는다 (계획 — 구현 단계 7) | pause/resume API. `pause` · `resume` 은 지금 `UnsupportedOperationException` 이다. 서버 동작은 §3.1 |
-| `SHARED_VOLUME` | `volumeReclaimer` 를 주입했을 때 | 생성은 `volumes[].pvc.createIfNotExists`(기본 access mode 가 `ReadWriteOnce` 이므로 RWX 를 명시). 서버에 삭제 API 가 없어 `VolumeReclaimer`(K8s API 또는 Docker 볼륨 API)가 `SharedVolumes` 가 된다. 내장 구현은 **(계획 — 구현 단계 5)**. 서버 동작은 §3.4 |
+| `SHARED_VOLUME` | `volumeReclaimer` 를 주입했을 때 | 생성은 `volumes[].pvc.createIfNotExists`(StorageClass · 크기 · access mode 는 `volumeClaim(...)`, 없으면 서버 기본 `ReadWriteOnce`). 서버에 삭제 API 가 없어 `VolumeReclaimer` 가 `SharedVolumes` 가 된다. 내장 구현은 `KubernetesVolumeReclaimer` · `DockerVolumeReclaimer`. 서버 동작은 §3.4 |
 | `EGRESS_POLICY` | `egressEnforcement: DNS_NFT` 이고 runtime class 가 gVisor 가 아닐 때 | `networkPolicy` + `defaultAction: deny`. `dns` 모드는 IP 로 새므로 받되 광고하지 않는다. gVisor 와 `dns+nft` 의 조합은 설정 오류다(§5). 기동 시점에는 모드를 알 수 없어 선언으로 광고하고, 샌드박스가 생긴 뒤 `verify` 가 실제 모드를 대조한다(§4.9). Docker 런타임은 서버가 `network_mode = "bridge"` 여야 정책을 받는다([설정 §5](workspace-sandbox-configuration.md)) |
 | `CREDENTIAL_INJECTION` | `dns+nft` 이고 `credentials` 가 비어 있지 않을 때 | credential vault. 범위는 scheme · host · method · path(glob)다. port 는 겹침 검사에서 무시한다 — 이유는 [보안 §5](workspace-sandbox-security.md). 바인딩은 생성 뒤 서버 경로로 **프로파일이 이름으로 부른 것만** 넣는다(§3.5, §4.1) |
 | `NETWORK_ISOLATION` | `networkIsolation: DECLARED` (kubernetes 런타임만) | OpenSandbox 는 강제하지 않는다. 운영자가 NetworkPolicy 를 걸고 선언한다. seed 가 `controlPlaneEndpoints` 로의 연결이 실패하는지 탐침한다([수명 §3](workspace-sandbox-lifecycle.md)). Docker 런타임은 선언할 수 없다(§3.6) |
@@ -136,8 +136,7 @@ OpenSandbox 를 어떻게 부르고, 서버가 실제로 어떻게 동작하며,
 
 ### 3.4 볼륨
 
-(계획 — 구현 단계 5. 서버가 정하는 것은 1.2.0 소스로 확인했다. Docker · K8s 가 정하는 삭제 동작(마지막 항목)은 1.1.x 에서 잼,
-1.2.0 미확인.)
+(서버가 정하는 것은 1.2.0 소스로 확인했다. Docker · K8s 가 정하는 삭제 동작(마지막 항목)은 1.1.x 에서 잼, 1.2.0 미확인.)
 
 - 생성은 `volumes[].pvc{claimName, createIfNotExists, storageClass, storage, accessModes}` 와 마운트마다의 `readOnly` 다.
   `claimName` 은 DNS 라벨 규칙을 따른다 — [프로바이더 §5](workspace-sandbox-provider.md) 의 이름 규칙이 맞는다.
@@ -148,6 +147,17 @@ OpenSandbox 를 어떻게 부르고, 서버가 실제로 어떻게 동작하며,
   K8s 는 PVC 삭제이고, 마운트 중이면 `pvc-protection` 이 마지막 마운트가 사라질 때까지 붙잡는다 — 그동안 그 PVC 를 쓰는 새
   샌드박스는 60초 뒤 504 다. 그래서 K8s 의 `VolumeReclaimer` 는 `Terminating` 인 PVC 를 "마운트 중" 으로 본다. 이 규칙의 쓰임은
   [수명 §6.3](workspace-sandbox-lifecycle.md).
+- **내장 reclaimer.** 둘 다 `aimon-` 으로 시작하지 않는 이름은 지우지 않고, `list` 는 deployment 접두어로 거른다.
+  - `KubernetesVolumeReclaimer` — 서버가 샌드박스를 만드는 namespace 의 PVC 를 K8s API 로 본다. `inCluster(namespace)` 는 파드의
+    서비스 계정 토큰(호출마다 다시 읽어 회전된 토큰을 쓴다)과 CA 를 쓴다. "마운트 중" 은 끝나지 않은(`Succeeded` · `Failed` 가 아닌)
+    파드가 그 PVC 를 쓰거나 PVC 가 `Terminating` 인 것이다. 마운트 중이면 지우지 않고 `VolumeInUseException` 이다. 필요한 RBAC 는 그
+    namespace 의 `persistentvolumeclaims` get · list · delete 와 `pods` list 뿐이다([Kubernetes 가이드](../guide/opensandbox-kubernetes.md)).
+  - `DockerVolumeReclaimer` — Docker Engine API(`GET /volumes`, `DELETE /volumes/{name}`, `GET /containers/json`)를 **TCP 로** 부른다.
+    JDK 의 HTTP 클라이언트는 유닉스 소켓을 말하지 못하므로 그 세 경로만 연 소켓 프록시나 TLS 엔드포인트를 둔다. "마운트 중" 은
+    그 볼륨을 쓰는 컨테이너(멈춘 것 포함)가 있는 것이고, 삭제의 409 가 `VolumeInUseException` 이다.
+- **access mode.** 슬롯 하나의 영속 root 는 RWO 로 충분하다. 다만 새 generation 의 파드가 옛 파드가 사라지기 전에 다른 노드에 뜨면
+  RWO 볼륨은 붙지 못해 그 생성이 60초 뒤 504 로 실패하고 backoff 뒤 다시 시도한다. 그런 일이 잦거나 여러 슬롯이 `/shared` 를 동시에
+  붙이면 `volumeClaim(..., READ_WRITE_MANY)` 와 RWX StorageClass 가 필요하다([파일 시스템 §8.5](workspace-sandbox-filesystem.md)).
 
 ### 3.5 egress 와 vault
 
@@ -418,7 +428,8 @@ port-forward 처럼 AIMON 이 보는 서버 주소와 요청의 `Host` 가 다�
 | `runtimeClass` (`runtime-class`) | 없음 | `{name, kind: gvisor · kata · other}`. `RUNTIME_CLASS` 와 `runtimeClass()` 가 된다 |
 | `credentials` | 비어 있음 | 바인딩 이름 → `CredentialDefinition`. `credentialScopes()` 가 된다 |
 | `controlPlaneProbes` (`control-plane-probes`) | 엔드포인트의 host:port, kubernetes 면 `kubernetes.default.svc:443` 도 | `controlPlaneEndpoints()` 가 된다 |
-| `volumeReclaimer` (`volume-reclaimer`) | 없음 | 있으면 `SHARED_VOLUME` 과 `sharedVolumes()`. 내장 구현(K8s PVC · Docker 볼륨)은 **(계획 — 구현 단계 5)** |
+| `volumeReclaimer` (`volume.reclaimer`) | 없음 | 있으면 `SHARED_VOLUME` 과 `sharedVolumes()`. 내장 구현은 `KubernetesVolumeReclaimer` · `DockerVolumeReclaimer`(§3.4) |
+| `volumeClaim(storageClass, storage, accessMode)` (`volume.storage-class` · `volume.storage` · `volume.access-mode`) | 서버 기본값 | 새 워크스페이스 볼륨 PVC 의 `storageClass` · `storage` · `accessModes`(§3.4) |
 | `useServerProxy` (`use-server-proxy`) | `false` | execd 를 서버 프록시로 부른다(클러스터 밖의 K8s, docker 테스트 계층). vault 는 이 설정과 상관없이 서버를 거친다 |
 | `requestTimeout` (`request-timeout`) | 30초 | 스트림이 아닌 호출 하나의 시간 |
 | `createTimeout` (`create-timeout`) | 90초 | `create` 전체의 예산(§4.1) |

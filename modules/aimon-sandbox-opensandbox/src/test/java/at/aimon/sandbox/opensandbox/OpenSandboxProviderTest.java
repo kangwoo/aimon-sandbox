@@ -170,6 +170,21 @@ class OpenSandboxProviderTest {
         }
 
         @Test
+        void aWorkspaceVolumesClaimCarriesTheConfiguredClassSizeAndAccessMode() {
+            try (OpenSandboxProvider claimed = new OpenSandboxProvider(server.config()
+                    .volumeClaim("fast-rwx", "20Gi", OpenSandboxProviderConfig.VolumeAccessMode.READ_WRITE_MANY)
+                    .build())) {
+                claimed.create(spec("ws:a", 1)
+                        .volumes(List.of(VolumeMount.of(VolumeRef.of("aimon-v"), "/workspace/repo", false))).build());
+            }
+
+            final JsonNode body = server.requests("POST", "/v1/sandboxes").get(0).json();
+            assertThat(body.path("volumes").get(0).path("pvc").toString()).isEqualTo("{\"claimName\":\"aimon-v\","
+                    + "\"createIfNotExists\":true,\"storageClass\":\"fast-rwx\",\"storage\":\"20Gi\","
+                    + "\"accessModes\":[\"ReadWriteMany\"]}");
+        }
+
+        @Test
         void requestsTheServerCannotServeArePermanentFailures() {
             assertThatThrownBy(() -> provider.create(spec("ws:a", 1).egress(List.of("x.com")).build()))
                     .isInstanceOfSatisfying(SandboxProviderException.class,

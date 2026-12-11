@@ -52,6 +52,34 @@ public final class SandboxLabels {
     }
 
     /**
+     * The name of a workspace's volume (docs/design/workspace-sandbox-provider.md §5): a DNS label of 40 characters,
+     * which a PVC claim name and a Docker volume name both accept.
+     *
+     * @param deployment
+     *            the deployment
+     * @param workspaceId
+     *            the workspace
+     * @param incarnation
+     *            the incarnation the volume is first mounted in
+     * @return {@code aimon-{h(deployment)[:8]}-{h(workspaceId)[:16]}-{incarnation}}
+     */
+    public static String volumeName(String deployment, String workspaceId, String incarnation) {
+        return volumePrefix(deployment) + h(workspaceId).substring(0, 16) + "-" + incarnation;
+    }
+
+    /**
+     * The prefix of every workspace volume of a deployment: what {@code SharedVolumes.list} matches by name, since a
+     * volume cannot be relied on to carry labels (docs/design/workspace-sandbox-provider.md §5).
+     *
+     * @param deployment
+     *            the deployment
+     * @return {@code aimon-{h(deployment)[:8]}-}
+     */
+    public static String volumePrefix(String deployment) {
+        return "aimon-" + h(deployment).substring(0, 8) + "-";
+    }
+
+    /**
      * @param value
      *            the value to encode
      * @return the first 32 characters of the lower-case base32 of its SHA-256

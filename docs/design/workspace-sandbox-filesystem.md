@@ -218,9 +218,11 @@ aimon/{key}` 를 치면 된다.
 
 worktree 는 **샌드박스 안의 병렬성**을, 슬롯 분리는 **런타임 자체의 격리**를 푼다. 둘은 함께 쓸 수 있다.
 
-## 8. 슬롯 사이의 협업 — /shared (계획 — 구현 단계 5)
+## 8. 워크스페이스 볼륨 — /shared 와 영속 root
 
-지금은 `sharedAccess` 가 `none` 이 아닌 프로파일과 `seed` 를 가진 프로파일을 기동 시 거부한다([설정 §3](workspace-sandbox-configuration.md)).
+워크스페이스 하나에 볼륨 하나가 있다. 프로파일이 그것을 `/shared` 에 붙이거나(`sharedAccess`, §8.2) root 에 붙인다(`persistentRoot`,
+§8.5). 둘 다 프로바이더의 `SHARED_VOLUME` 을 요구한다. 슬롯 사이의 bare 저장소 협업과 git seed(§8.1, §8.3)는 **(계획 — 구현 단계 5)**
+이고, `seed` 를 가진 프로파일은 지금 기동 시 거부한다([설정 §3](workspace-sandbox-configuration.md)).
 
 ### 8.1 bare 저장소
 
@@ -274,6 +276,25 @@ worktree 는 **샌드박스 안의 병렬성**을, 슬롯 분리는 **런타임 
 RWX 볼륨이면 속성 캐시 때문에 mtime 이 늦게 보일 수 있으므로, `SandboxFileSystem` 은 `/shared` 아래 경로에 대해 stamp 를 위해
 etag(내용 해시)를 준다. 프로바이더의 files API 가 해시를 주지 않으면 stat 마다 샌드박스 안에서 해시를 계산해야 한다
 (확인 필요: 그 비용과, OpenSandbox files API 가 해시를 주는지 — 지금 프로바이더의 stat 은 mtime 만 준다).
+
+### 8.5 영속 root
+
+`persistentRoot: true` 인 프로파일은 워크스페이스 볼륨을 기본 root `/workspace/repo` 에 `rw` 로 붙인다. 작업 트리(clone 한 저장소,
+설치한 의존성, 만든 파일)가 그 슬롯의 모든 샌드박스보다 오래 산다 — `terminateAfter`, 소실, 운영자의 terminate 뒤의 새 generation 도
+같은 작업 트리에서 시작한다. 모델과 지시문은 바뀌지 않는다. root 가 그대로 `/workspace/repo` 이기 때문이다.
+
+- **root 만 남는다.** `/workspace` 의 나머지(셸 상태 `/workspace/.aimon-shell`, 스테이징 영역)는 샌드박스마다 새로 시작한다. 새
+  generation 의 notice 는 "`/workspace/repo` 는 남았고 나머지와 셸 상태는 사라졌다" 로 바뀐다. seed 는 `/workspace/.tmp-*` 만 지우므로
+  볼륨을 건드리지 않는다.
+- **`sharedAccess` 와 함께 쓸 수 없다.** 볼륨은 한 번만 붙인다 — root 이든 `/shared` 이든. 둘을 함께 적은 프로파일은 기동 시 거부한다.
+- **슬롯 하나의 워크스페이스용이다.** 두 슬롯이 한 root 를 쓰면 작업 트리와 `.git` 을 동시에 만진다(§8.1 이 피하는 바로 그것). 다중
+  슬롯(구현 단계 5)이 들어오면 두 번째 슬롯의 `persistentRoot` 는 거부한다.
+- **볼륨의 수명은 워크스페이스의 것이다.** 관리형 워크스페이스는 close · idle close · reopen 을 넘어 같은 볼륨을 쓰고 `purge` 가
+  지운다. 파생 워크스페이스(`ws:{sid}`)의 볼륨은 incarnation 과 함께 끝난다 — close 가 지우고, idle 자동 reopen 은 새 볼륨을 받는다.
+  규칙은 [수명 §7.1](workspace-sandbox-lifecycle.md), 이름 규칙은 [프로바이더 §5](workspace-sandbox-provider.md) 에 있다.
+- **access mode.** 슬롯 하나면 `ReadWriteOnce` 로 충분하다. 다만 새 generation 이 옛 파드가 다 사라지기 전에 다른 K8s 노드에 뜨면
+  RWO 볼륨은 붙지 못하고 서버의 60초 대기 뒤 504 로 실패한다(재시도는 backoff 를 따른다). 이것이 잦거나 `/shared` 를 여러 슬롯이
+  동시에 붙이면 `ReadWriteMany` 와 그것을 주는 StorageClass 가 필요하다([OpenSandbox §3.4](workspace-sandbox-opensandbox.md)).
 
 ## 9. 실패
 
