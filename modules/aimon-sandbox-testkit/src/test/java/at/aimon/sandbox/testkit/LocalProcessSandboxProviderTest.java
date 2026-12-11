@@ -343,4 +343,68 @@ class LocalProcessSandboxProviderTest {
 
         assertThat(base).exists();
     }
+
+    // ----------------------------------------------------------------------------------------------------------------
+    // shared volumes
+    // ----------------------------------------------------------------------------------------------------------------
+
+    private static final String VOLUME = at.aimon.sandbox.provider.SandboxLabels.volumePrefix("d") + "w-abcd1234";
+
+    private LocalProcessSandboxProvider withVolumes() {
+        provider = LocalProcessSandboxProvider.builder().baseDirectory(base).clock(clock)
+                .maxExpiry(Duration.ofHours(24)).sharedVolumes(true).build();
+        return provider;
+    }
+
+    private ProviderSandboxRef mounting(LocalProcessSandboxProvider p, String key, String path) {
+        return p.create(CreateSpec.builder().key(key).image("local")
+                .volumes(java.util.List.of(at.aimon.sandbox.provider.VolumeMount
+                        .of(at.aimon.sandbox.provider.VolumeRef.of(VOLUME), path, false)))
+                .expiresAt(clock.instant().plus(Duration.ofHours(1))).build());
+    }
+
+    @Test
+    void aVolumeOutlivesTheSandboxThatMountedIt() throws Exception {
+        final LocalProcessSandboxProvider p = withVolumes();
+        assertThat(p.capabilities().supports(at.aimon.sandbox.provider.Capability.SHARED_VOLUME)).isTrue();
+        final ProviderSandboxRef first = mounting(p, "a", "/workspace/repo");
+        run(p.connect(first), "echo kept > /workspace/repo/f; echo shared > /shared/x 2>/dev/null; true");
+
+        assertThat(
+                p.sharedVolumes().orElseThrow().list(Map.of(at.aimon.sandbox.provider.SandboxLabels.DEPLOYMENT, "d")))
+                .singleElement().satisfies(v -> assertThat(v.mounted()).isTrue());
+        assertThatThrownBy(() -> p.sharedVolumes().orElseThrow().delete(at.aimon.sandbox.provider.VolumeRef.of(VOLUME)))
+                .isInstanceOf(at.aimon.sandbox.provider.VolumeInUseException.class);
+        assertThatThrownBy(() -> mounting(p, "b", "/workspace/repo")).as("one sandbox at a time")
+                .isInstanceOf(SandboxProviderException.class);
+
+        p.destroy(first);
+        final ProviderSandboxRef second = mounting(p, "c", "/shared");
+
+        assertThat(run(p.connect(second), "cat /shared/f")).isEqualTo("kept\n");
+        assertThat(p.volumeHostPath(VOLUME)).exists();
+        p.destroy(second);
+        p.sharedVolumes().orElseThrow().delete(at.aimon.sandbox.provider.VolumeRef.of(VOLUME));
+        assertThat(p.volumeHostPath(VOLUME)).doesNotExist();
+        assertThat(p.sharedVolumes().orElseThrow().list(Map.of())).isEmpty();
+    }
+
+    @Test
+    void closeLeavesTheVolumeInTheVolumeDirectory() throws Exception {
+        final LocalProcessSandboxProvider p = withVolumes();
+        run(p.connect(mounting(p, "a", "/workspace/repo")), "echo kept > /workspace/repo/f");
+
+        p.close();
+        provider = null;
+
+        assertThat(base.resolve(".volumes").resolve(VOLUME).resolve("f")).hasContent("kept");
+    }
+
+    @Test
+    void withoutVolumesAMountIsRefused() {
+        final LocalProcessSandboxProvider p = provider();
+        assertThat(p.sharedVolumes()).isEmpty();
+        assertThatThrownBy(() -> mounting(p, "a", "/workspace/repo")).isInstanceOf(SandboxProviderException.class);
+        assertThatThrownBy(() -> p.volumeHostPath(VOLUME)).isInstanceOf(IllegalStateException.class);
+    }
 }
