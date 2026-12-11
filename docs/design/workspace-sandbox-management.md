@@ -300,8 +300,9 @@ actor 주체를 받아 이벤트에 기록한다(§7).
 
 **재시도와 묶음 조회.** `SandboxAdministration.provision(id, actor)` 는 대신 만들기가 `WorkspaceProvisioningException` 으로 끝난 뒤의 재시도다.
 owner 면의 `provision` 처럼 기록된 실패의 backoff 를 따르고, owner 를 주체 게이트에 다시 통과시킨 뒤 owner 로서 프로비저닝하며, actor 를
-`PROVISIONED` 이벤트에 남긴다. 그래서 대신 만든 워크스페이스의 수명 작업이 모두 운영자 면에 있다. `SandboxAdministration.workspaces(ids)` 는
-id 묶음(최대 500)을 한 번에 읽어 id 순 맵으로 돌려준다(없는 id 는 빠진다). owner 면의 `SandboxWorkspaces.describe(ids, caller)` 는 같은
+`PROVISIONED` 이벤트에 남긴다. 그래서 대신 만든 워크스페이스의 수명 작업이 모두 운영자 면에 있다. 운영자의 `provision` · `reopen` 은 owner 를 **기록된 owner 의 테넌트에서** 주체 게이트에 통과시킨다 —
+`inTenant` 로 다른 테넌트를 정한 운영자도 모든 워크스페이스에 닿는다. `SandboxAdministration.describe(ids)` 는
+id 묶음(중복을 뺀 최대 500)을 한 번에 읽어 id 순 맵으로 돌려준다(없는 id 는 빠진다). owner 면의 `SandboxWorkspaces.describe(ids, caller)` 는 같은
 묶음 조회에서 쓸 수 없는 워크스페이스를 없는 것과 똑같이 뺀다. 둘 다 저장소의 `findAll` 을 쓴다([도메인 §4.1](workspace-sandbox-domain.md)).
 
 **테넌트를 정해 부르기.** `SandboxWorkspaces.inTenant(tenant)` 와 `SandboxAdministration.inTenant(tenant)` 는 같은 API 를, 호출이 이름 붙이는

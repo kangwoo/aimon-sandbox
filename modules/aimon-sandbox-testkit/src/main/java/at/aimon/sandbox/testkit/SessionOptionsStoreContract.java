@@ -325,9 +325,10 @@ public abstract class SessionOptionsStoreContract {
 
         assertThat(created.toBuilder().version(0).build()).isEqualTo(full.toBuilder().version(0).build());
         assertThat(store.find(full.session())).contains(created);
-        final SessionSandboxOptions updated = store.put(full.toBuilder().updatedAt(T0).build(),
-                OptionalLong.of(created.version()));
+        final SessionSandboxOptions next = full.toBuilder().updatedAt(T0).build();
+        final SessionSandboxOptions updated = store.put(next, OptionalLong.of(created.version()));
         assertThat(store.find(full.session())).contains(updated);
-        assertThat(updated.unannouncedReset()).isEqualTo(full.unannouncedReset());
+        assertThat(updated.toBuilder().version(0).build()).as("every field survives an update too")
+                .isEqualTo(next.toBuilder().version(0).build());
     }
 }

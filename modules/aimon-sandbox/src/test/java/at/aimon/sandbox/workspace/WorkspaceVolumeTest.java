@@ -164,4 +164,38 @@ class WorkspaceVolumeTest {
                 .isInstanceOf(SandboxConfigurationException.class).hasMessageContaining("SHARED_VOLUME");
         harness = SandboxHarness.standard();
     }
+
+    @Test
+    @DisplayName("only the primary slot mounts the workspace volume: another slot's sandbox is refused, never shared")
+    void anotherSlotNeverMountsTheVolume() throws Exception {
+        final SessionId session = SessionId.generate();
+        final ExecutionEnvironment parent = harness.mainTurn(session, ALICE);
+        bash(parent, "echo mine > /workspace/repo/f");
+
+        final ExecutionEnvironment review = harness.fork(parent, at.aimon.core.agent.ExecutionId.generate(), ALICE,
+                java.util.Map.of("sandbox.slot", "review"));
+
+        assertThatThrownBy(() -> bash(review, "true")).hasMessageContaining("only the primary slot");
+        assertThat(harness.local.sandboxCount()).isOne();
+    }
+
+    @Test
+    @DisplayName("a managed workspace reopened after an idle close hears that its volume's files were kept")
+    void anIdleReopenOfAManagedWorkspaceSaysWhatWasKept() throws Exception {
+        final SandboxWorkspaceId id = harness.sandbox.workspaces()
+                .create(at.aimon.sandbox.workspace.CreateWorkspace.named("ou sandbox"), ALICE).id();
+        final java.util.Map<String, String> attached = java.util.Map.of("sandbox.workspace", id.value());
+        bash(harness.mainTurn(SessionId.generate(), ALICE, attached), "echo kept > /workspace/repo/f");
+        harness.clock.advance(Duration.ofHours(3));
+        harness.sandbox.janitor().runOnce();
+        harness.clock.advance(Duration.ofHours(25));
+        harness.sandbox.janitor().runOnce();
+        assertThat(harness.store.find(id).orElseThrow().state()).isEqualTo(WorkspaceState.CLOSED);
+
+        final ExecutionEnvironment back = harness.mainTurn(SessionId.generate(), ALICE, attached);
+
+        assertThat(bash(back, "cat /workspace/repo/f").stdout()).isEqualTo("kept\n");
+        assertThat(back.drainNotices()).contains(SandboxWorkspaceManager.RESET_KEPT_NOTICE)
+                .doesNotContain(SandboxWorkspaceManager.RESET_NOTICE);
+    }
 }

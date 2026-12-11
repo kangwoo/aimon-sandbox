@@ -164,6 +164,8 @@ rule = strictest(배포 설정 unattached, 정의 sandbox.unattached, 세션 옵
   부모 호출자의 테넌트에서 돈다. 다른 요청 속성처럼 호스트가 넣는 값이고 모델 출력으로 채우지 않는다.
 - **관리 호출마다**: `SandboxWorkspaces.inTenant(tenant)` · `SandboxAdministration.inTenant(tenant)`([관리 §4.2](workspace-sandbox-management.md)).
 
+주체 없는 실행(`requirePrincipal` 을 끈 배포)은 소속을 확인할 주체가 없으므로 기본 테넌트 밖을 지정할 수 없다 — 바인딩 거부다.
+
 정해진 테넌트는 해석기에 묻는다 — `SandboxTenantResolver.resolve(principal, requested)`. 기본 구현은 **닫혀 있다**: `resolve(principal)` 이
 준 자기 테넌트와 같을 때만 받는다. 그래서 테넌트를 지정해도 주체가 닿는 범위는 넓어지지 않는다. 여러 테넌트에 속하는 주체를 가진 호스트는
 이 메서드를 소속 검사로 재정의한다. 받아들이지 않으면(`null`, 다른 테넌트) 바인딩은 "principal … may not act in tenant …" 로 거부된다.

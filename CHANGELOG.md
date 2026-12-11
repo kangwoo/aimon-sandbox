@@ -46,14 +46,23 @@ behaviour; each such release lists what to change under "Upgrading".
 
 ### Upgrading
 
-- **A custom `SandboxWorkspaceStore` must persist `externalRef`** and should honour `WorkspaceScan.externalRef()`.
-  Better: keep `SandboxRecordCodec`'s body and stop mapping fields. The updated contracts fail a store that drops any
-  field.
+- **A custom `SandboxWorkspaceStore` must persist `externalRef`, `sharedVolume` and `retainedVolumes`** and should
+  honour `WorkspaceScan.externalRef()`. Dropping `sharedVolume` is data loss once a profile mounts a workspace volume:
+  the janitor's volume reconciliation deletes every volume no record names. Better: keep `SandboxRecordCodec`'s body and
+  stop mapping fields. The updated contracts fail a store that drops any field.
+- **Do not use workspace volumes on the in-memory store across restarts**: a restart forgets the records, and the
+  janitor then reclaims their volumes with their sandboxes after `orphan-grace`.
 - **`sharedAccess` other than `none` starts now** where it used to be refused — on a provider that advertises
   `SHARED_VOLUME`.
 - **A request naming `environment.sandbox.tenant`** is checked by `SandboxTenantResolver.resolve(principal, requested)`;
-  the default refuses any tenant but the principal's own. A fork now resolves its caller in its parent's tenant.
-- The shell owner record (`/workspace/.aimon-shell/*/owner`) carries `ps -o lstart` where there is no `/proc`.
+  the default refuses any tenant but the principal's own, and an execution without a principal may not name one. A fork
+  now resolves its caller in its parent's tenant.
+- **`node-id` must be one token** (no blanks or control characters); startup refuses another. The shell owner record
+  (`/workspace/.aimon-shell/*/owner`) now records `{node-id}/{per-JVM token}`, and `ps -o lstart` where there is no
+  `/proc`.
+- **Only the `primary` slot mounts the workspace volume**: a profile with `persistentRoot` or `sharedAccess` on another
+  slot fails that slot permanently.
+- **The Spring starter fails the start when it finds no provider**, and when an SPI has two beans and no `@Primary`.
 
 ### Changed
 

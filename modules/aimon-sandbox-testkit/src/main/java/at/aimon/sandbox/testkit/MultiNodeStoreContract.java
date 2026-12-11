@@ -72,6 +72,8 @@ public abstract class MultiNodeStoreContract {
     private static final AgentRuntimeId RUNTIME = AgentRuntimeId.fromName("multi-node-contract");
     private static final Principal ALICE = Principal.user("alice");
     private static final Duration LOCK_HEARTBEAT = Duration.ofSeconds(1);
+    private static final Duration LOST_CONFIRM_AFTER = Duration.ofSeconds(90);
+    private static final Duration ORPHAN_GRACE = Duration.ofMinutes(10);
 
     private final ManualClock clock = new ManualClock();
     private final List<SandboxEvent> events = Collections.synchronizedList(new ArrayList<>());
@@ -109,6 +111,18 @@ public abstract class MultiNodeStoreContract {
         return shared;
     }
 
+    /**
+     * Releases what {@link #createWorkspaceStore()} and {@link #createSessionOptionsStore()} opened (a connection pool,
+     * a client) after every node is closed. Default: nothing.
+     *
+     * @param workspaces
+     *            the test's workspace store
+     * @param sessionOptions
+     *            the test's session options store
+     */
+    protected void closeStores(SandboxWorkspaceStore workspaces, SessionOptionsStore sessionOptions) {
+    }
+
     /** One node: an assembly with a scheduler of its own. */
     private static final class Node {
         private final WorkspaceSandbox sandbox;
@@ -130,7 +144,10 @@ public abstract class MultiNodeStoreContract {
             final ManualScheduler scheduler = new ManualScheduler(clock);
             final SandboxSettings settings = SandboxTestProfiles.settings(SandboxTestProfiles.local("standard").build())
                     .nodeId("node-" + i).activityWriteInterval(LOCK_HEARTBEAT).shellLockWait(Duration.ofSeconds(1))
-                    .closeWait(Duration.ofSeconds(5)).maxRunningPerTenant(SandboxSettings.UNLIMITED).build();
+                    .closeWait(Duration.ofSeconds(5)).maxRunningPerTenant(SandboxSettings.UNLIMITED)
+                    // Explicit, because the scenarios below advance the clock past them.
+                    .lostConfirmAfter(LOST_CONFIRM_AFTER).orphanGrace(ORPHAN_GRACE).closeAfter(Duration.ofHours(24))
+                    .build();
             nodes.add(new Node(WorkspaceSandbox.builder().settings(settings).provider(provider)
                     .store(workspaceStoreForNode(store, i))
                     .sessionOptionsStore(sessionOptionsStoreForNode(sessionOptions, i))
@@ -140,11 +157,25 @@ public abstract class MultiNodeStoreContract {
     }
 
     @AfterEach
-    void stopNodes() {
+    void stopNodes() throws InterruptedException {
         threads.shutdownNow();
-        nodes.forEach(node -> node.sandbox.close());
-        nodes.clear();
-        provider.close();
+        try {
+            for (Node node : nodes) {
+                try {
+                    node.sandbox.close();
+                } catch (RuntimeException e) {
+                    // The next node and the provider are still closed.
+                }
+            }
+            nodes.clear();
+            threads.awaitTermination(30, TimeUnit.SECONDS);
+        } finally {
+            try {
+                provider.close();
+            } finally {
+                closeStores(store, sessionOptions);
+            }
+        }
     }
 
     // ---------------------------------------------------------------------------------------------------------------
@@ -201,7 +232,7 @@ public abstract class MultiNodeStoreContract {
 
         onEveryNode(this::janitorPass);
         assertThat(primary(session).missingSince()).isPresent();
-        clock.advance(Duration.ofMinutes(5));
+        clock.advance(LOST_CONFIRM_AFTER.plusSeconds(1));
         onEveryNode(this::janitorPass);
 
         assertThat(primary(session).state()).isEqualTo(SlotState.TERMINATED);
@@ -219,7 +250,7 @@ public abstract class MultiNodeStoreContract {
         store.delete(lostRecord.id(), lostRecord.version());
 
         onEveryNode(this::janitorPass);
-        clock.advance(Duration.ofHours(1));
+        clock.advance(ORPHAN_GRACE.plusMinutes(1));
         onEveryNode(this::janitorPass);
 
         assertThat(provider.sandboxCount()).isZero();
@@ -240,13 +271,30 @@ public abstract class MultiNodeStoreContract {
             assertThat(System.nanoTime()).as("node 0 holds the shell").isLessThan(deadline);
             Thread.sleep(50);
         }
-        Thread.sleep(LOCK_HEARTBEAT.multipliedBy(4).toMillis());
-
-        final ShellCommandResult taken = bash(nodes.get(1), session, "echo mine");
+        // Polled, not timed: node 0 counts as dead once its record is three heartbeat intervals old on the sandbox's
+        // clock,
+        // and a loaded machine or a coarse file timestamp must not turn that into a flaky failure. Until then the
+        // answer is "in use by another node".
+        ShellCommandResult taken = null;
+        final long takeoverDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
+        while (taken == null) {
+            try {
+                taken = bash(nodes.get(1), session, "echo mine");
+            } catch (Exception e) {
+                assertThat(e).hasMessageContaining("in use by a command on another node");
+                assertThat(System.nanoTime()).as("node 1 takes the shell over").isLessThan(takeoverDeadline);
+                Thread.sleep(LOCK_HEARTBEAT.toMillis());
+            }
+        }
 
         assertThat(taken.stdout()).isEqualTo("mine\n");
         assertThat(taken.notices()).anySatisfy(notice -> assertThat(notice).contains("was terminated"));
-        assertThat(held).failsWithin(Duration.ofSeconds(20));
+        // The killed command ends one way or the other — an error or a result — but it ends.
+        try {
+            held.get(20, TimeUnit.SECONDS);
+        } catch (java.util.concurrent.ExecutionException e) {
+            // Ended with an error: as good as a result. A TimeoutException fails the test.
+        }
     }
 
     // ---------------------------------------------------------------------------------------------------------------

@@ -184,7 +184,8 @@ public final class KubernetesVolumeReclaimer implements VolumeReclaimer {
     }
 
     private String claimPath(String name) {
-        return "/api/v1/namespaces/" + namespace + "/persistentvolumeclaims/" + name;
+        return "/api/v1/namespaces/" + namespace + "/persistentvolumeclaims/"
+                + URLEncoder.encode(name, StandardCharsets.UTF_8);
     }
 
     private HttpRequest.Builder request(String path) {

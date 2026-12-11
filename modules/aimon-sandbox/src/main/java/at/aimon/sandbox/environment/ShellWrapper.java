@@ -141,8 +141,8 @@ final class ShellWrapper {
      * pid alone could have been reused by another process since.
      */
     private static final String START_TOKEN = "__aimon_start() { if [ -r \"/proc/$1/stat\" ]; then "
-            + "awk '{print $22}' \"/proc/$1/stat\" 2>/dev/null; else ps -o lstart= -p \"$1\" 2>/dev/null "
-            + "| awk '{$1=$1; print}'; fi; }\n";
+            + "awk '{print $22}' \"/proc/$1/stat\" 2>/dev/null; else "
+            + "LC_ALL=C TZ=UTC ps -o lstart= -p \"$1\" 2>/dev/null | awk '{$1=$1; print}'; fi; }\n";
 
     /** Exit code of the outer wrapper when it could not create the state directory. */
     static final int SETUP_FAILED_EXIT = 70;
@@ -497,6 +497,8 @@ final class ShellWrapper {
         s.append("[ -r \"$d/owner\" ] || exit ").append(TAKEOVER_NO_OWNER_EXIT).append('\n');
         s.append("read -r n p s < \"$d/owner\" || exit ").append(TAKEOVER_NO_OWNER_EXIT).append('\n');
         s.append("case \"$p\" in ''|*[!0-9]*) exit ").append(TAKEOVER_NO_OWNER_EXIT).append(";; esac\n");
+        // pid 1 is the sandbox's init: a forged record must never turn the kill into `kill -- -1`.
+        s.append("[ \"$p\" -gt 1 ] || exit ").append(TAKEOVER_NO_OWNER_EXIT).append('\n');
         s.append("[ \"$n\" = ").append(quote(nodeId)).append(" ] && exit ").append(TAKEOVER_SELF_EXIT).append('\n');
         // date -r FILE prints a file's modification time with GNU and BSD date alike.
         s.append("t=$(date -r \"$d/owner\" +%s 2>/dev/null) || exit ").append(TAKEOVER_NO_OWNER_EXIT).append('\n');
@@ -505,12 +507,16 @@ final class ShellWrapper {
         s.append("fi\n");
         s.append("[ $(( $(date +%s) - t )) -lt ").append(Math.max(1, stale.toSeconds())).append(" ] && exit ")
                 .append(TAKEOVER_ALIVE_EXIT).append('\n');
-        s.append("[ \"$s\" = - ] && exit ").append(TAKEOVER_UNVERIFIABLE_EXIT).append('\n');
+        s.append("{ [ -n \"$s\" ] && [ \"$s\" != - ]; } || exit ").append(TAKEOVER_UNVERIFIABLE_EXIT).append('\n');
         s.append("[ \"$(__aimon_start \"$p\")\" = \"$s\" ] || exit ").append(TAKEOVER_GONE_EXIT).append('\n');
         s.append("g=; if [ -r \"/proc/$p/stat\" ]; then g=$(awk '{print $5}' \"/proc/$p/stat\" 2>/dev/null); else "
                 + "g=$(ps -o pgid= -p \"$p\" 2>/dev/null | awk '{print $1}'); fi\n");
-        s.append("if [ \"$g\" = \"$p\" ]; then kill -KILL -- \"-$p\" 2>/dev/null; "
-                + "else kill -KILL \"$p\" 2>/dev/null; fi\n");
+        // Never this check's own group, nor a group of 1.
+        s.append("m=; if [ -r /proc/$$/stat ]; then m=$(awk '{print $5}' /proc/$$/stat 2>/dev/null); else "
+                + "m=$(ps -o pgid= -p $$ 2>/dev/null | awk '{print $1}'); fi\n");
+        s.append("if [ \"$g\" = \"$p\" ] && [ \"$g\" != \"$m\" ]; then kill -KILL -- \"-$p\" 2>/dev/null || exit ")
+                .append(TAKEOVER_UNVERIFIABLE_EXIT).append("; else kill -KILL \"$p\" 2>/dev/null || exit ")
+                .append(TAKEOVER_UNVERIFIABLE_EXIT).append("; fi\n");
         s.append("exit ").append(TAKEOVER_KILLED_EXIT).append('\n');
         return s.toString();
     }

@@ -431,9 +431,9 @@ public class AimonSandboxProperties {
 
     /**
      * {@code aimon.sandbox.opensandbox.*}: the OpenSandbox provider, assembled when {@code endpoint} is set, the
-     * provider
-     * module is on the classpath and the application defines no {@code SandboxProvider} of its own. Credentials and a
-     * volume reclaimer, which hold code, come from an {@code OpenSandboxConfigCustomizer} bean.
+     * provider module is on the classpath and the application defines no {@code SandboxProvider} of its own. What
+     * holds code — credential definitions with their secret suppliers, a custom volume reclaimer, an API key read from
+     * a vault — comes from an {@code OpenSandboxConfigCustomizer} bean.
      */
     public static class OpenSandbox {
         /** The server's endpoint; {@code /v1} is added when missing. */

@@ -62,7 +62,7 @@ class ShellLockTakeoverTest {
             assertThat(System.nanoTime()).as("node A holds the shell").isLessThan(deadline);
             Thread.sleep(50);
         }
-        assertThat(Files.readString(owner)).startsWith("node-a ");
+        assertThat(Files.readString(owner)).startsWith("node-a/");
         return held;
     }
 

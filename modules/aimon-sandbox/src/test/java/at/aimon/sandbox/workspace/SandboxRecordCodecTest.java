@@ -80,4 +80,19 @@ class SandboxRecordCodecTest {
         assertThatThrownBy(() -> SandboxRecordCodec.decodeSessionOptions(body, 1))
                 .as("a workspace body is not a session options body").isInstanceOf(IllegalArgumentException.class);
     }
+
+    @Test
+    @DisplayName("every unreadable body is an IllegalArgumentException: trailing data, a bad instant, a bad reference")
+    void unreadableBodiesAreOneExceptionType() {
+        final String body = SandboxRecordCodec.encodeWorkspace(SandboxTestRecords.everyField("wsm:x"));
+
+        assertThatThrownBy(() -> SandboxRecordCodec.decodeWorkspace(body + "{}", 1))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> SandboxRecordCodec
+                .decodeWorkspace(body.replaceFirst("\"createdAt\":\"[^\"]+\"", "\"createdAt\":\"yesterday\""), 1))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> SandboxRecordCodec
+                .decodeWorkspace(body.replace("\"externalRef\":\"host-row-42\"", "\"externalRef\":\" \""), 1))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
 }

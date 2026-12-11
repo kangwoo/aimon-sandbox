@@ -287,8 +287,10 @@ etag(내용 해시)를 준다. 프로바이더의 files API 가 해시를 주지
   generation 의 notice 는 "`/workspace/repo` 는 남았고 나머지와 셸 상태는 사라졌다" 로 바뀐다. seed 는 `/workspace/.tmp-*` 만 지우므로
   볼륨을 건드리지 않는다.
 - **`sharedAccess` 와 함께 쓸 수 없다.** 볼륨은 한 번만 붙인다 — root 이든 `/shared` 이든. 둘을 함께 적은 프로파일은 기동 시 거부한다.
-- **슬롯 하나의 워크스페이스용이다.** 두 슬롯이 한 root 를 쓰면 작업 트리와 `.git` 을 동시에 만진다(§8.1 이 피하는 바로 그것). 다중
-  슬롯(구현 단계 5)이 들어오면 두 번째 슬롯의 `persistentRoot` 는 거부한다.
+- **`primary` 슬롯만 볼륨을 붙인다.** 두 슬롯이 한 root 를 쓰면 작업 트리와 `.git` 을 동시에 만지고(§8.1 이 피하는 바로 그것), 다른
+  슬롯이 `/shared` 로 붙이면 이 슬롯의 작업 트리(`.git/hooks` 포함)를 고칠 수 있다. 그래서 `primary` 밖의 슬롯에서 볼륨을 붙이는
+  프로파일(`persistentRoot` 이든 `sharedAccess` 이든)은 그 슬롯을 영구 실패(단계 `volume`)로 둔다. 슬롯 사이의 `/shared` 협업은
+  다중 슬롯(구현 단계 5)과 함께 연다.
 - **볼륨의 수명은 워크스페이스의 것이다.** 관리형 워크스페이스는 close · idle close · reopen 을 넘어 같은 볼륨을 쓰고 `purge` 가
   지운다. 파생 워크스페이스(`ws:{sid}`)의 볼륨은 incarnation 과 함께 끝난다 — close 가 지우고, idle 자동 reopen 은 새 볼륨을 받는다.
   규칙은 [수명 §7.1](workspace-sandbox-lifecycle.md), 이름 규칙은 [프로바이더 §5](workspace-sandbox-provider.md) 에 있다.

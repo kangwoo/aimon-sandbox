@@ -54,7 +54,8 @@ public final class SandboxRecordCodec {
     /** The format this release writes. */
     public static final int FORMAT = 1;
 
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = new ObjectMapper()
+            .enable(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
 
     private static final Set<String> WORKSPACE_FIELDS = Set.of("format", "id", "owner", "origin", "name", "profile",
             "access", "externalRef", "state", "incarnation", "sharedVolume", "stateSince", "closeCause",
@@ -127,6 +128,18 @@ public final class SandboxRecordCodec {
      *             for a body that is not one, of a later format, or with a field this release does not know
      */
     public static SandboxWorkspace decodeWorkspace(String body, long version) {
+        try {
+            return decodeWorkspaceBody(body, version);
+        } catch (IllegalArgumentException e) {
+            throw e;
+        } catch (RuntimeException e) {
+            // A malformed instant, a missing nested field, a constructor's own check: every unreadable body is one
+            // exception type, so a host store can quarantine the record.
+            throw new IllegalArgumentException("unreadable record body: " + e, e);
+        }
+    }
+
+    private static SandboxWorkspace decodeWorkspaceBody(String body, long version) {
         final ObjectNode node = read(body, WORKSPACE_FIELDS, "workspace record");
         final SandboxWorkspace.Builder builder = SandboxWorkspace.builder().id(SandboxWorkspaceId.of(text(node, "id")))
                 .owner(owner(object(node, "owner", OWNER_FIELDS)))
@@ -134,7 +147,7 @@ public final class SandboxRecordCodec {
                 .name(optional(node, "name", Function.identity(), null))
                 .profile(optional(node, "profile", Function.identity(), null))
                 .access(optional(node, "access", SandboxSettings.WorkspaceAccess::valueOf, null))
-                .externalRef(optional(node, "externalRef", Function.identity(), null))
+                .externalRef(optional(node, "externalRef", CreateWorkspace::requireExternalRef, null))
                 .state(WorkspaceState.valueOf(text(node, "state"))).incarnation(text(node, "incarnation"))
                 .sharedVolume(optional(node, "sharedVolume", VolumeRef::of, null))
                 .stateSince(optional(node, "stateSince", Instant::parse, null))
@@ -246,6 +259,18 @@ public final class SandboxRecordCodec {
      *             for a body that is not one, of a later format, or with a field this release does not know
      */
     public static SessionSandboxOptions decodeSessionOptions(String body, long version) {
+        try {
+            return decodeSessionOptionsBody(body, version);
+        } catch (IllegalArgumentException e) {
+            throw e;
+        } catch (RuntimeException e) {
+            // A malformed instant, a missing nested field, a constructor's own check: every unreadable body is one
+            // exception type, so a host store can quarantine the record.
+            throw new IllegalArgumentException("unreadable record body: " + e, e);
+        }
+    }
+
+    private static SessionSandboxOptions decodeSessionOptionsBody(String body, long version) {
         final ObjectNode node = read(body, OPTIONS_FIELDS, "session options record");
         final SessionSandboxOptions.Builder builder = SessionSandboxOptions.builder()
                 .session(SessionId.of(text(node, "session"))).setBy(owner(object(node, "setBy", OWNER_FIELDS)))

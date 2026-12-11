@@ -52,7 +52,7 @@ public final class SandboxTestRecords {
         final SandboxSlot failed = SandboxSlot.builder().name("worker").profile("large").profileHash("hash-2")
                 .state(SlotState.FAILED).generation(3).provisioning(ProvisioningClaim.of(T.plusSeconds(5), "node-b"))
                 .failure(SlotFailure.builder().at(T.plusSeconds(6)).kind(SlotFailure.Kind.PERMANENT).step("labels")
-                        .reason("the labels did not match").attempts(4).profileHash("hash-2").build())
+                        .reason("the labels did not match").attempts(4).profileHash("hash-old").build())
                 .lastActivityAt(T.plusSeconds(7)).build();
         return SandboxWorkspace.builder().id(SandboxWorkspaceId.of(id))
                 .owner(WorkspaceOwner.of(TenantId.of("tenant-x"), Principal.group("ou-7", "OU 7")))

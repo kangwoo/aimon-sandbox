@@ -166,6 +166,13 @@ final class SandboxShell implements VirtualShell {
      */
     static final int MISSED_HEARTBEATS = 3;
 
+    /**
+     * Drawn once per JVM and recorded with the node id as the shell's holder: a node restarted under the same
+     * configured
+     * {@code node-id} is another holder, so it can take over the shell its dead predecessor left locked (§3.4).
+     */
+    private static final String JVM_INCARNATION = Long.toString(new SecureRandom().nextLong() & Long.MAX_VALUE, 36);
+
     static final String CANCELLED_MESSAGE = "the command was cancelled and killed";
 
     static final String CANCELLED_BEFORE_START_MESSAGE = "the command was cancelled before it started";
@@ -345,7 +352,7 @@ final class SandboxShell implements VirtualShell {
     private int takeOver(ConnectedSlot slot) {
         final String directory = ShellWrapper.directory(binding.shellKey().directoryName());
         final Duration stale = settings.activityWriteInterval().multipliedBy(MISSED_HEARTBEATS);
-        final ExecSpec spec = ExecSpec.builder().command(ShellWrapper.takeover(directory, settings.nodeId(), stale))
+        final ExecSpec spec = ExecSpec.builder().command(ShellWrapper.takeover(directory, holder(), stale))
                 .workingDirectory(ShellWrapper.EXEC_DIRECTORY).timeout(TAKEOVER_TIMEOUT).maxCaptureBytes(4096).build();
         try {
             final int exit = slot.connection().run(spec, OutputSink.DISCARD).await(TAKEOVER_TIMEOUT).exitCode();
@@ -427,7 +434,7 @@ final class SandboxShell implements VirtualShell {
         final Duration timeout = options.getTimeout();
         final long max = options.getMaxCaptureBytes() != null ? options.getMaxCaptureBytes() : DEFAULT_MAX_CAPTURE;
         final ShellWrapper.Invocation invocation = new ShellWrapper.Invocation().command(text).directory(directory)
-                .runPrefix(runPrefix).root(binding.root()).nodeId(settings.nodeId()).nonce(nonce)
+                .runPrefix(runPrefix).root(binding.root()).nodeId(holder()).nonce(nonce)
                 .lockWait(settings.shellLockWait()).timeout(timeout).maxBytes(max)
                 .redirectErrorStream(options.isRedirectErrorStream()).workingDirectory(options.getWorkingDirectory())
                 .environment(options.getEnvironment()).privateDirectory(privateDirectory);
@@ -1113,8 +1120,28 @@ final class SandboxShell implements VirtualShell {
                 + "; retry once it finishes";
     }
 
+    /** This JVM as the shell's holder: the node id and the JVM's incarnation, one token. */
+    private String holder() {
+        return settings.nodeId() + "/" + JVM_INCARNATION;
+    }
+
+    /**
+     * Writes the lock heartbeat only while this JVM holds the shell, by its owner record: a command still waiting in
+     * {@code flock} must not refresh the heartbeat of the holder it is waiting for — nor overwrite it with its own,
+     * which
+     * would leave the holder's liveness to the age of its owner record and get a live command killed (§3.4).
+     */
     private void writeHeartbeat(SandboxFiles files, String path) {
-        final byte[] content = (settings.nodeId() + " " + clock.millis() + "\n").getBytes(StandardCharsets.UTF_8);
+        final String owner = path.substring(0, path.lastIndexOf('/')) + "/owner";
+        try (InputStream in = files.read(owner, 0, 512)) {
+            final String recorded = new String(in.readAllBytes(), StandardCharsets.UTF_8).strip();
+            if (!recorded.startsWith(holder() + " ")) {
+                return;
+            }
+        } catch (IOException | RuntimeException e) {
+            return;
+        }
+        final byte[] content = (holder() + " " + clock.millis() + "\n").getBytes(StandardCharsets.UTF_8);
         files.write(path, new ByteArrayInputStream(content), content.length, WriteMode.CREATE_OR_REPLACE);
     }
 

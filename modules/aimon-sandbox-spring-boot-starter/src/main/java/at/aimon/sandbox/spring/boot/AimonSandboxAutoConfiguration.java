@@ -57,8 +57,10 @@ import at.aimon.sandbox.workspace.SessionOptionsStore;
  * ({@code aimon.sandbox.janitor.enabled}), and makes aimon-core's stack ({@code aimonStack}) close before the sandbox.
  *
  * <p>
- * Every bean backs off when the application defines its own. Turn the whole of it off with
- * {@code aimon.sandbox.enabled=false}.
+ * The assembly and the management beans back off when the application defines its own; the
+ * {@link SessionLifecycleListener} and the janitor starter are always added, and the stack ordering applies only to a
+ * sandbox bean named {@value #WORKSPACE_SANDBOX_BEAN}. With the starter on the classpath and no provider, the start
+ * fails rather than leaving agents on the host. Turn the whole of it off with {@code aimon.sandbox.enabled=false}.
  */
 @AutoConfiguration(beforeName = "at.aimon.spring.boot.autoconfigure.AimonAutoConfiguration")
 @ConditionalOnClass(WorkspaceSandbox.class)
@@ -168,8 +170,8 @@ public class AimonSandboxAutoConfiguration {
     /**
      * @param properties
      *            {@code aimon.sandbox.*}
-     * @param provider
-     *            the application's provider, or the OpenSandbox one
+     * @param providers
+     *            the application's provider, or the OpenSandbox one; none fails the start
      * @param beans
      *            where the application's SPI beans are looked up, each optional
      * @return the assembly; Spring closes it before the provider and, with
@@ -177,23 +179,33 @@ public class AimonSandboxAutoConfiguration {
      */
     @Bean(name = WORKSPACE_SANDBOX_BEAN, destroyMethod = "close")
     @ConditionalOnMissingBean
-    @ConditionalOnBean(SandboxProvider.class)
-    WorkspaceSandbox workspaceSandbox(AimonSandboxProperties properties, SandboxProvider provider,
+    WorkspaceSandbox workspaceSandbox(AimonSandboxProperties properties, ObjectProvider<SandboxProvider> providers,
             ListableBeanFactory beans) {
+        // Never back off silently: without the sandbox, aimon-core's starter falls back to its local environment and
+        // the agent's commands run on the host. A misspelt endpoint key must fail the start, not disable isolation.
+        final SandboxProvider provider = providers.getIfAvailable();
+        if (provider == null) {
+            throw new IllegalStateException("aimon-sandbox-spring-boot-starter is on the classpath but no sandbox "
+                    + "provider is configured: define a SandboxProvider bean, or set "
+                    + "aimon.sandbox.opensandbox.endpoint "
+                    + "with aimon-sandbox-opensandbox on the classpath; set aimon.sandbox.enabled=false to run without "
+                    + "the sandbox");
+        }
         final WorkspaceSandbox.Builder builder = WorkspaceSandbox.builder().settings(properties.toSettings())
                 .provider(provider).ownProvider(false);
-        beans.getBeanProvider(SandboxTenantResolver.class).ifUnique(builder::tenantResolver);
-        beans.getBeanProvider(SessionOwnerLookup.class).ifUnique(builder::sessionOwnerLookup);
-        final ObjectProvider<SessionRecordStore> sessionRecords = beans.getBeanProvider(SessionRecordStore.class);
-        // Read on use, not now: the application's session store may be built after this bean.
-        if (sessionRecords.getIfUnique() != null) {
-            builder.sessionRecords(sessionRecords::getObject);
+        // getIfAvailable, not ifUnique: two candidates without a @Primary fail the start instead of being ignored —
+        // two stores silently replaced by an in-memory one would split the records between nodes.
+        set(beans.getBeanProvider(SandboxTenantResolver.class).getIfAvailable(), builder::tenantResolver);
+        set(beans.getBeanProvider(SessionOwnerLookup.class).getIfAvailable(), builder::sessionOwnerLookup);
+        // Looked up by name now and fetched on first use: the session store may depend on beans built after this one.
+        if (beans.getBeanNamesForType(SessionRecordStore.class, true, false).length > 0) {
+            builder.sessionRecords(() -> beans.getBean(SessionRecordStore.class));
         }
-        beans.getBeanProvider(SandboxWorkspaceStore.class).ifUnique(builder::store);
-        beans.getBeanProvider(SessionOptionsStore.class).ifUnique(builder::sessionOptionsStore);
-        beans.getBeanProvider(SandboxAdmission.class).ifUnique(builder::admission);
-        beans.getBeanProvider(SandboxBindingPolicy.class).ifUnique(builder::bindingPolicy);
-        beans.getBeanProvider(SandboxJanitor.Gate.class).ifUnique(builder::janitorGate);
+        set(beans.getBeanProvider(SandboxWorkspaceStore.class).getIfAvailable(), builder::store);
+        set(beans.getBeanProvider(SessionOptionsStore.class).getIfAvailable(), builder::sessionOptionsStore);
+        set(beans.getBeanProvider(SandboxAdmission.class).getIfAvailable(), builder::admission);
+        set(beans.getBeanProvider(SandboxBindingPolicy.class).getIfAvailable(), builder::bindingPolicy);
+        set(beans.getBeanProvider(SandboxJanitor.Gate.class).getIfAvailable(), builder::janitorGate);
         final List<SandboxEventListener> all = beans.getBeanProvider(SandboxEventListener.class).orderedStream()
                 .toList();
         if (!all.isEmpty()) {

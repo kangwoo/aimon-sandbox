@@ -87,9 +87,9 @@ public final class SandboxWorkspaces {
 
     /**
      * Creates a managed workspace under a new {@code wsm:} id and provisions its {@code primary} slot before returning;
-     * the wait is bounded by {@code provision-timeout}. Repeating a call creates a second workspace — a caller that
-     * lost
-     * the response finds it by {@link #list} (name, creation time).
+     * the wait is bounded by {@code provision-timeout}. Repeating a call creates a second workspace unless the request
+     * carries an {@link CreateWorkspace#externalRef() externalRef}: then the same owner's repeat returns the first one
+     * (and retries its provisioning) — the safe retry after a lost answer.
      *
      * <p>
      * With {@code require-principal} off, a call without a principal creates an {@code anonymous}-owned workspace,

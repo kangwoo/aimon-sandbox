@@ -156,7 +156,8 @@ aimon:
 - `aimon.sandbox.*` 를 `SandboxSettings` 와 프로파일로 옮긴다. 적지 않은 키는 라이브러리 기본값이다([설정 §2.3](../design/workspace-sandbox-configuration.md)).
 - 프로바이더: 애플리케이션의 `SandboxProvider` 빈, 없으면 `aimon.sandbox.opensandbox.endpoint` 가 있을 때 OpenSandbox 프로바이더.
   자격 증명처럼 코드를 갖는 설정은 `OpenSandboxConfigCustomizer` 빈으로 더한다.
-- `WorkspaceSandbox`(빈 이름 `workspaceSandbox`)를 조립한다. 애플리케이션이 정의한 `SandboxTenantResolver` · `SessionOwnerLookup` ·
+- `WorkspaceSandbox`(빈 이름 `workspaceSandbox`)를 조립한다. 프로바이더가 없으면 **기동이 실패한다** — 조용히 물러나면 aimon-core 가
+  로컬 환경으로 돌아가 에이전트 명령이 호스트에서 돈다. 애플리케이션이 정의한 `SandboxTenantResolver` · `SessionOwnerLookup` ·
   `SessionRecordStore` · `SandboxWorkspaceStore` · `SessionOptionsStore` · `SandboxAdmission` · `SandboxBindingPolicy` ·
   `SandboxJanitor.Gate` 와 모든 `SandboxEventListener` 를 쓰고, 나머지는 `WorkspaceSandboxCustomizer` 로 바꾼다.
 - `ExecutionEnvironmentProvider` · `SessionLifecycleListener` · `SandboxWorkspaces` · `SandboxAdministration` 빈을 낸다.
@@ -164,9 +165,15 @@ aimon:
 - janitor 를 `ApplicationReadyEvent` 에서 시작한다(`aimon.sandbox.janitor.enabled=false` 로 끈다).
 - aimon-core 의 스택 빈(`aimonStack`)이 있으면 `dependsOn("workspaceSandbox")` 를 더해 스택이 먼저 닫히게 한다.
 
-모든 빈은 애플리케이션이 같은 타입을 정의하면 물러난다. 전체를 끄려면 `aimon.sandbox.enabled=false`.
+SPI 빈이 같은 타입으로 둘이면 `@Primary` 가 없는 한 기동이 실패한다(무시하지 않는다). 어셈블리와 관리 빈은 애플리케이션이 같은 타입을
+정의하면 물러나고, `SessionLifecycleListener` 와 janitor 시작은 늘 더한다. 스택 순서는 `workspaceSandbox` 라는 이름의 빈에만 건다. 전체를
+끄려면 `aimon.sandbox.enabled=false`.
 
-스타터 없이 손으로 배선하려면 아래와 같다 — 스타터가 하는 일과 같다.
+**세션 소유자.** 스타터는 `SessionRecordStore` **빈**이 있을 때만 그것을 소유자 출처로 쓴다. aimon-core 스타터의 기본 저장소는 빈이
+아니라 스택 안에서 만들어지므로, 그 구성에서는 `SessionRecordStore` 빈을 정의하거나 `SessionOwnerLookup` 빈을 두거나, 아래처럼
+`WorkspaceSandboxCustomizer` 로 `sessionRecords(() -> stack.getObject().sessionRecordStore())` 를 건다.
+
+스타터 없이 손으로 배선하려면 아래와 같다.
 
 ```java
 @Configuration(proxyBeanMethods = false)

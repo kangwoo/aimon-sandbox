@@ -73,4 +73,17 @@ class ProfileReloadTest {
         assertThat(harness.sandbox.profiles().all()).containsOnlyKeys("standard");
         assertThat(harness.sandbox.profiles().defaultProfileName()).isEqualTo("standard");
     }
+
+    @Test
+    @DisplayName("a create repeated after the default profile changed still finds its workspace")
+    void aRepeatedCreateSurvivesADefaultChange() {
+        final CreateWorkspace request = CreateWorkspace.builder().name("row").externalRef("row-1").build();
+        final SandboxWorkspaceId first = harness.sandbox.workspaces().create(request, ALICE).id();
+
+        harness.sandbox.reloadProfiles(
+                List.of(SandboxTestProfiles.local("standard").build(), SandboxTestProfiles.local("big").build()),
+                "big");
+
+        assertThat(harness.sandbox.workspaces().create(request, ALICE).id()).isEqualTo(first);
+    }
 }

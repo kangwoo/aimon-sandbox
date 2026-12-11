@@ -84,6 +84,12 @@ final class SandboxStartupValidator {
         } else if (!LABEL_SAFE.matcher(deployment).matches()) {
             violations.add("deployment '" + deployment + "' is not label-safe: it must match " + LABEL_SAFE.pattern());
         }
+        if (settings.nodeId().isBlank()
+                || settings.nodeId().chars().anyMatch(c -> Character.isWhitespace(c) || Character.isISOControl(c))) {
+            violations.add("node-id '" + settings.nodeId()
+                    + "' must be one token without blanks or control characters: "
+                    + "the shell's owner record is split on blanks (docs/design/workspace-sandbox-shell.md §3.2)");
+        }
         checkTimings(settings, violations);
         final Set<String> names = new HashSet<>();
         for (SandboxProfile profile : settings.profiles()) {

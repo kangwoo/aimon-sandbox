@@ -120,10 +120,12 @@ class AimonSandboxAutoConfigurationTest {
     }
 
     @Test
-    @DisplayName("nothing is assembled without a provider, or when turned off")
-    void backsOff() {
-        runner.withPropertyValues(LOCAL).run(context -> assertThat(context).hasNotFailed()
-                .doesNotHaveBean(WorkspaceSandbox.class).doesNotHaveBean(ExecutionEnvironmentProvider.class));
+    @DisplayName("no provider fails the start — never a silent fall-back to the host; turned off, nothing is assembled")
+    void noProviderFailsAndOffBacksOff() {
+        runner.withPropertyValues(LOCAL).run(context -> assertThat(context).getFailure()
+                .hasStackTraceContaining("no sandbox provider is configured"));
+        runner.withPropertyValues(LOCAL).withPropertyValues("aimon.sandbox.enabled=false")
+                .run(context -> assertThat(context).hasNotFailed().doesNotHaveBean(WorkspaceSandbox.class));
         runner.withUserConfiguration(LocalProvider.class).withPropertyValues(LOCAL)
                 .withPropertyValues("aimon.sandbox.enabled=false")
                 .run(context -> assertThat(context).doesNotHaveBean(WorkspaceSandbox.class));
@@ -192,5 +194,16 @@ class AimonSandboxAutoConfigurationTest {
                         "aimon.sandbox.opensandbox.max-expiry=24h",
                         "aimon.sandbox.profiles.standard.persistent-root=true")
                 .run(context -> assertThat(context).getFailure().hasStackTraceContaining("SHARED_VOLUME"));
+    }
+
+    @Test
+    @DisplayName("two candidates for one SPI without a @Primary fail the start instead of being ignored")
+    void ambiguousSpiBeansFail() {
+        runner.withUserConfiguration(LocalProvider.class).withPropertyValues(LOCAL)
+                .withBean("storeA", at.aimon.sandbox.workspace.SandboxWorkspaceStore.class,
+                        at.aimon.sandbox.workspace.InMemorySandboxWorkspaceStore::new)
+                .withBean("storeB", at.aimon.sandbox.workspace.SandboxWorkspaceStore.class,
+                        at.aimon.sandbox.workspace.InMemorySandboxWorkspaceStore::new)
+                .run(context -> assertThat(context).getFailure().hasStackTraceContaining("storeA"));
     }
 }

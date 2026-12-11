@@ -78,7 +78,7 @@ public final class SandboxAdministration {
      * @throws IllegalArgumentException
      *             for more ids than that
      */
-    public Map<SandboxWorkspaceId, WorkspaceView> workspaces(Collection<SandboxWorkspaceId> ids) {
+    public Map<SandboxWorkspaceId, WorkspaceView> describe(Collection<SandboxWorkspaceId> ids) {
         return manager.adminDescribeAll(ids);
     }
 

@@ -135,6 +135,9 @@ public final class LocalProcessSandboxProvider implements SandboxProvider {
      * @return where its files are on the host now: inside the sandbox mounting it, else in the volume directory
      */
     public Path volumeHostPath(String name) {
+        if (volumes == null) {
+            throw new IllegalStateException("this local provider was built without shared volumes");
+        }
         final LocalSandbox holder = mounted.get(name);
         if (holder != null) {
             return holder.volumeMounts.get(name);
@@ -382,7 +385,12 @@ public final class LocalProcessSandboxProvider implements SandboxProvider {
                 Files.deleteIfExists(target);
                 Files.move(source, target);
             } catch (IOException e) {
-                throw new UncheckedIOException("cannot mount volume " + name + " at " + target, e);
+                // Nothing half-mounted outlives the failed create: what moved goes back, the directory goes.
+                unmountVolumes(sandbox);
+                deleteTree(sandbox.dir);
+                throw new SandboxProviderException(
+                        "cannot mount volume " + name + " at " + mount.mountPath() + ": " + e.getMessage(),
+                        SandboxProviderException.Kind.TRANSIENT, e);
             }
             sandbox.volumeMounts.put(name, target);
             mounted.put(name, sandbox);
@@ -489,6 +497,10 @@ public final class LocalProcessSandboxProvider implements SandboxProvider {
     public void close() {
         for (LocalSandbox sandbox : sandboxes.values()) {
             sandbox.killAll();
+            if (volumes != null) {
+                // Back into the volume directory: a provider on the same base directory finds them there.
+                unmountVolumes(sandbox);
+            }
         }
         if (ownBase) {
             sandboxes.clear();

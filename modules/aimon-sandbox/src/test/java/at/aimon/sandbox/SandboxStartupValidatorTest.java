@@ -271,4 +271,11 @@ class SandboxStartupValidatorTest {
         assertThat(violations(local().runtimes(Set.of("python3", "node")).build()))
                 .anyMatch(v -> v.contains("runtimes may only name [python3], not [node]"));
     }
+
+    @Test
+    void aNodeIdWithBlanksIsRefused() {
+        assertThat(
+                violations(SandboxTestProfiles.settings(local().build()).nodeId("pod 7").build(), LOCAL, false, false))
+                .anyMatch(v -> v.contains("node-id 'pod 7'"));
+    }
 }

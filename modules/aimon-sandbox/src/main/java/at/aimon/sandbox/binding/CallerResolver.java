@@ -45,6 +45,11 @@ public final class CallerResolver {
     }
 
     /**
+     * <b>Internal.</b> Public only for use across this library's packages: not supported API, and it may change in
+     * any release.
+     *
+     * <p>
+     *
      * @param tenant
      *            the tenant the host names for the calls (docs/design/workspace-sandbox-binding.md §4)
      * @return a resolver that places every principal in it — when {@link SandboxTenantResolver#resolve(Principal,
@@ -56,6 +61,11 @@ public final class CallerResolver {
     }
 
     /**
+     * <b>Internal.</b> Public only for use across this library's packages: not supported API, and it may change in
+     * any release.
+     *
+     * <p>
+     *
      * @param requestAttributes
      *            a binding context's request attributes ({@code sandbox.tenant}, prefix stripped)
      * @return this resolver, or one {@link #inTenant in} the tenant the request names
@@ -73,7 +83,12 @@ public final class CallerResolver {
         return inTenant(TenantId.of(tenant));
     }
 
-    /** @return the tenant the host named, when it did */
+    /**
+     * <b>Internal.</b> Public only for use across this library's packages: not supported API, and it may change in
+     * any release.
+     *
+     * @return the tenant the host named, when it did
+     */
     public Optional<TenantId> requestedTenant() {
         return Optional.ofNullable(requested);
     }
@@ -91,7 +106,13 @@ public final class CallerResolver {
                 throw new BindingRejectedException("a sandbox needs a USER or GROUP principal, and this execution has "
                         + "none (require-principal is on)");
             }
-            return WorkspaceOwner.anonymous(requested != null ? requested : TenantId.DEFAULT);
+            // No principal to check membership of: a named tenant other than the single tenant would let an anonymous
+            // execution into any tenant's shared workspaces.
+            if (requested != null && !requested.equals(TenantId.DEFAULT)) {
+                throw new BindingRejectedException("an execution without a principal cannot act in tenant '" + requested
+                        + "'; only a principal's tenant can be named");
+            }
+            return WorkspaceOwner.anonymous(TenantId.DEFAULT);
         }
         final Principal p = principal.get();
         if (settings.requirePrincipal() && !p.isUser() && !p.isGroup()

@@ -303,7 +303,8 @@ Docker 호스트의 컨테이너다.
    가 샌드박스 하나를 쓴다, 한 노드가 만든 관리형 워크스페이스를 다른 노드로 쓴다, 모든 노드의 janitor 가 idle close 를 한 번 하고 LOST
    를 한 번 확정하고 고아를 회수한다, 죽은 노드의 셸을 다른 노드가 인계한다([수명 §6.4](workspace-sandbox-lifecycle.md)). 호스트는
    `createWorkspaceStore()` · `createSessionOptionsStore()` 를 구현해 자기 저장소로 돌리고, 노드마다 다른 클라이언트(커넥션 풀)를 주려면
-   `workspaceStoreForNode` 를 재정의한다. 이 저장소에서는 `InMemory` 와 코덱을 거치는 저장소가 이 스위트를 돈다.
+   `workspaceStoreForNode` · `sessionOptionsStoreForNode` 를, 연 자원을 닫으려면 `closeStores` 를 재정의한다. 셸 인계는 정해진 시간이
+   아니라 폴링으로 기다리므로 느린 CI 에서도 흔들리지 않는다. 이 저장소에서는 `InMemory` 와 코덱을 거치는 저장소가 이 스위트를 돈다.
 3. **(계획 — 구현 단계 6)** 실제 프로세스 여럿과 JDBC 저장소로 같은 시나리오를 다시 돈다(§5.12).
 
 ## 5. 필수 시나리오

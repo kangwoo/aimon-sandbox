@@ -150,4 +150,26 @@ class TenantFromContextTest {
         assertThat(unavailable(harness.mainTurn(SessionId.generate(), ALICE, Map.of("sandbox.tenant", " "))))
                 .contains("blank");
     }
+
+    @Test
+    @DisplayName("an execution without a principal cannot name a tenant: there is no one to check membership of")
+    void anAnonymousExecutionCannotNameATenant() {
+        assertThat(unavailable(harness.mainTurn(SessionId.generate(), null, in(OU_A))))
+                .contains("without a principal cannot act in tenant 'ou-a'");
+        assertThatThrownBy(() -> harness.sandbox.workspaces().inTenant(OU_A).create(CreateWorkspace.named("x"), null))
+                .isInstanceOf(BindingRejectedException.class);
+    }
+
+    @Test
+    @DisplayName("an operator provisions and reopens a workspace in its owner's tenant, whatever tenant it acts in")
+    void theOperatorGatesTheOwnerInItsOwnTenant() {
+        final SandboxAdministration admin = SandboxAdministration.of(harness.sandbox);
+        final SandboxWorkspaceId bobs = harness.sandbox.workspaces().inTenant(OU_B)
+                .create(CreateWorkspace.named("bob in b"), BOB).id();
+        harness.sandbox.workspaces().inTenant(OU_B).close(bobs, BOB);
+
+        assertThat(admin.inTenant(OU_A).reopen(bobs, OPERATOR).owner()).isEqualTo(WorkspaceOwner.of(OU_B, BOB));
+        assertThat(admin.provision(bobs, OPERATOR).slot("primary").orElseThrow().state())
+                .isEqualTo(at.aimon.sandbox.workspace.SlotState.RUNNING);
+    }
 }

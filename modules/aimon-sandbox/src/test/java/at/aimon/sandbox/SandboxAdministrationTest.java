@@ -446,14 +446,16 @@ class SandboxAdministrationTest {
         final SandboxWorkspaceId unknown = SandboxWorkspaceId.of("wsm:00000000-0000-0000-0000-0000000000ff");
 
         final java.util.Map<SandboxWorkspaceId, WorkspaceView> views = admin()
-                .workspaces(List.of(bobs, alices, unknown, alices));
+                .describe(List.of(bobs, alices, unknown, alices));
 
         assertThat(views.keySet())
                 .containsExactly(java.util.stream.Stream.of(alices, bobs).sorted().toArray(SandboxWorkspaceId[]::new));
         assertThat(views.get(bobs).name()).contains("bob's");
         assertThat(harness.sandbox.workspaces().describe(List.of(alices, bobs), ALICE).keySet())
                 .as("the owner-facing read leaves out what the caller may not use").containsExactly(alices);
-        assertThatThrownBy(() -> admin().workspaces(
+        assertThat(admin().describe(java.util.Collections.nCopies(600, alices))).as("counted once deduplicated")
+                .containsOnlyKeys(alices);
+        assertThatThrownBy(() -> admin().describe(
                 java.util.stream.IntStream.range(0, 501).mapToObj(i -> SandboxWorkspaceId.of("wsm:" + i)).toList()))
                 .isInstanceOf(IllegalArgumentException.class);
     }
@@ -471,6 +473,6 @@ class SandboxAdministrationTest {
         final SandboxWorkspaceId alices = create("alice's", ALICE);
         create("bob's", BOB);
 
-        assertThat(admin().workspaces(List.of(alices)).keySet()).containsExactly(alices);
+        assertThat(admin().describe(List.of(alices)).keySet()).containsExactly(alices);
     }
 }
