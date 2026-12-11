@@ -14,6 +14,7 @@ public final class AdminWorkspaceQuery {
     private final Set<WorkspaceState> states;
     private final WorkspaceOrigin origin;
     private final String namePrefix;
+    private final String externalRef;
     private final TenantId tenant;
     private final WorkspaceOwner owner;
     private final SandboxWorkspaceId after;
@@ -25,6 +26,7 @@ public final class AdminWorkspaceQuery {
                 : Set.copyOf(builder.states);
         this.origin = builder.origin;
         this.namePrefix = builder.namePrefix;
+        this.externalRef = builder.externalRef;
         this.tenant = builder.tenant;
         this.owner = builder.owner;
         this.after = builder.after;
@@ -65,6 +67,11 @@ public final class AdminWorkspaceQuery {
         return Optional.ofNullable(owner);
     }
 
+    /** @return include only the workspace {@code create} was given this host reference for */
+    public Optional<String> externalRef() {
+        return Optional.ofNullable(externalRef);
+    }
+
     /** @return the page starts after this id */
     public Optional<SandboxWorkspaceId> after() {
         return Optional.ofNullable(after);
@@ -80,6 +87,7 @@ public final class AdminWorkspaceQuery {
         private Set<WorkspaceState> states = Set.of();
         private WorkspaceOrigin origin;
         private String namePrefix;
+        private String externalRef;
         private TenantId tenant;
         private WorkspaceOwner owner;
         private SandboxWorkspaceId after;
@@ -110,6 +118,11 @@ public final class AdminWorkspaceQuery {
 
         public Builder owner(WorkspaceOwner owner) {
             this.owner = owner;
+            return this;
+        }
+
+        public Builder externalRef(String externalRef) {
+            this.externalRef = externalRef;
             return this;
         }
 

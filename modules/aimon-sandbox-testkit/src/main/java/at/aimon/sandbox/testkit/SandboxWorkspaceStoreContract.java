@@ -417,4 +417,33 @@ public abstract class SandboxWorkspaceStoreContract {
     private List<String> ids(WorkspaceScan scan) {
         return store.scan(scan).stream().map(workspace -> workspace.id().value()).toList();
     }
+
+    @Test
+    void everyFieldReadsBackAsStoredThroughCreateAndUpdate() {
+        // A store that maps fields by hand fails here when it forgets one — today's, or one a later release adds to
+        // SandboxTestRecords. A store that keeps SandboxRecordCodec's body never does.
+        final SandboxWorkspace full = SandboxTestRecords.everyField("wsm:every");
+        final SandboxWorkspace created = store.createIfAbsent(full);
+
+        assertThat(created.toBuilder().version(0).build()).isEqualTo(full.toBuilder().version(0).build());
+        assertThat(store.find(created.id())).contains(created);
+
+        final SandboxWorkspace bare = store.createIfAbsent(workspace("wsm:bare", "t"));
+        final SandboxWorkspace updated = store.update(bare.id(), bare.version(),
+                SandboxTestRecords.everyField("wsm:bare"));
+        assertThat(updated.toBuilder().version(0).build())
+                .isEqualTo(SandboxTestRecords.everyField("wsm:bare").toBuilder().version(0).build());
+        assertThat(store.find(bare.id())).contains(updated);
+    }
+
+    @Test
+    void findAllReadsTheRecordsThatExist() {
+        final SandboxWorkspace a = store.createIfAbsent(workspace("ws:a", "t"));
+        final SandboxWorkspace b = store.createIfAbsent(workspace("ws:b", "t"));
+        store.createIfAbsent(workspace("ws:c", "t"));
+
+        assertThat(store.findAll(List.of(b.id(), a.id(), SandboxWorkspaceId.of("ws:none"), a.id())))
+                .containsExactlyInAnyOrder(a, b);
+        assertThat(store.findAll(List.of())).isEmpty();
+    }
 }

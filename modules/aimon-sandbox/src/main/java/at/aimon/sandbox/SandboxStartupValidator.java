@@ -84,6 +84,12 @@ final class SandboxStartupValidator {
         } else if (!LABEL_SAFE.matcher(deployment).matches()) {
             violations.add("deployment '" + deployment + "' is not label-safe: it must match " + LABEL_SAFE.pattern());
         }
+        if (settings.nodeId().isBlank()
+                || settings.nodeId().chars().anyMatch(c -> Character.isWhitespace(c) || Character.isISOControl(c))) {
+            violations.add("node-id '" + settings.nodeId()
+                    + "' must be one token without blanks or control characters: "
+                    + "the shell's owner record is split on blanks (docs/design/workspace-sandbox-shell.md §3.2)");
+        }
         checkTimings(settings, violations);
         final Set<String> names = new HashSet<>();
         for (SandboxProfile profile : settings.profiles()) {
@@ -165,9 +171,10 @@ final class SandboxStartupValidator {
         if (profile.pauseAfter().isPresent()) {
             violations.add(p + "pause-after requires PAUSE_RESUME, which arrives with implementation step 7");
         }
-        if (profile.sharedAccess() != SharedAccess.NONE) {
-            violations.add(p + "shared-access " + profile.sharedAccess().name().toLowerCase(Locale.ROOT)
-                    + " needs shared volumes, which arrive with implementation step 5");
+        if (profile.persistentRoot() && profile.sharedAccess() != SharedAccess.NONE) {
+            violations.add(
+                    p + "persistent-root and shared-access " + profile.sharedAccess().name().toLowerCase(Locale.ROOT)
+                            + " both mount the workspace volume; it is mounted once — at the root " + "or at /shared");
         }
         if (profile.seed().isPresent()) {
             violations.add(p + "seed is not supported until implementation step 5");

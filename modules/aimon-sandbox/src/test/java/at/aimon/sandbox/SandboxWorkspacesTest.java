@@ -647,4 +647,92 @@ class SandboxWorkspacesTest {
         workspaces().setSessionOptions(session, SessionSandboxOptions.Update.of(null, null), ALICE);
         assertThat(harness.sessionOptions.find(session)).isEmpty();
     }
+
+    // ----------------------------------------------------------------------------------------------------------------
+    // the host's reference and a repeated create (docs/design/workspace-sandbox-management.md §2.1)
+    // ----------------------------------------------------------------------------------------------------------------
+
+    private static CreateWorkspace referenced(String name, String ref) {
+        return CreateWorkspace.builder().name(name).externalRef(ref).build();
+    }
+
+    @Test
+    @DisplayName("the host's reference is recorded, shown in the view and filters both listings")
+    void theReferenceIsRecordedAndFilters() {
+        final WorkspaceView created = workspaces().create(referenced("ticket", "ou-7/sandbox-42"), ALICE);
+        workspaces().create(CreateWorkspace.named("other"), ALICE);
+
+        assertThat(created.externalRef()).contains("ou-7/sandbox-42");
+        assertThat(record(created.id()).externalRef()).contains("ou-7/sandbox-42");
+        assertThat(workspaces().list(ALICE, WorkspaceQuery.builder().externalRef("ou-7/sandbox-42").build()).items())
+                .extracting(WorkspaceView::id).containsExactly(created.id());
+        assertThat(SandboxAdministration.of(harness.sandbox)
+                .workspaces(
+                        at.aimon.sandbox.workspace.AdminWorkspaceQuery.builder().externalRef("ou-7/sandbox-42").build())
+                .items()).extracting(WorkspaceView::id).containsExactly(created.id());
+    }
+
+    @Test
+    @DisplayName("a create repeated with the same reference returns the first workspace, and retries its provisioning")
+    void aRepeatedCreateReturnsTheFirstWorkspace() {
+        harness.faults.injectOnce(Operation.CREATE, Fault.fail(SandboxProviderException.Kind.TRANSIENT));
+        final SandboxWorkspaceId first = catchThrowableOfType(WorkspaceProvisioningException.class,
+                () -> workspaces().create(referenced("ticket", "row-1"), ALICE)).workspaceId();
+        harness.clock.advance(Duration.ofMinutes(2));
+
+        final WorkspaceView again = workspaces().create(referenced("ticket", "row-1"), ALICE);
+
+        assertThat(again.id()).isEqualTo(first);
+        assertThat(again.slot("primary").orElseThrow().state()).isEqualTo(SlotState.RUNNING);
+        assertThat(records()).hasSize(1);
+        assertThat(harness.events.stream().filter(e -> e.type() == SandboxEvent.Type.WORKSPACE_CREATED)).hasSize(1);
+        assertThat(workspaces().create(referenced("ticket", "row-1"), ALICE).id()).as("idempotent once running")
+                .isEqualTo(first);
+    }
+
+    @Test
+    @DisplayName("a reference is the owner's: another owner with the same reference gets its own workspace")
+    void theReferenceIsScopedToTheOwner() {
+        final SandboxWorkspaceId alices = workspaces().create(referenced("a", "row-1"), ALICE).id();
+        final SandboxWorkspaceId bobs = workspaces().create(referenced("a", "row-1"), BOB).id();
+
+        assertThat(bobs).isNotEqualTo(alices);
+    }
+
+    @Test
+    @DisplayName("a repeated create that asks for something else is refused; a closed one is returned as it is")
+    void aConflictingOrClosedRepeat() {
+        final SandboxWorkspaceId id = workspaces().create(referenced("ticket", "row-1"), ALICE).id();
+
+        assertThatThrownBy(() -> workspaces().create(referenced("renamed", "row-1"), ALICE))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("already names");
+
+        workspaces().close(id, ALICE);
+        final WorkspaceView closed = workspaces().create(referenced("ticket", "row-1"), ALICE);
+        assertThat(closed.id()).isEqualTo(id);
+        assertThat(closed.state()).isEqualTo(WorkspaceState.CLOSED);
+
+        workspaces().purge(id, ALICE);
+        assertThat(workspaces().create(referenced("ticket", "row-1"), ALICE).id()).as("purged: a new workspace")
+                .isNotEqualTo(id);
+    }
+
+    @Test
+    @DisplayName("a repeated create does not count against max-managed-per-owner")
+    void aRepeatIsNotCounted() {
+        harness.close();
+        harness = owned(s -> s.maxManagedPerOwner(1));
+        final SandboxWorkspaceId id = workspaces().create(referenced("ticket", "row-1"), ALICE).id();
+
+        assertThat(workspaces().create(referenced("ticket", "row-1"), ALICE).id()).isEqualTo(id);
+    }
+
+    @Test
+    @DisplayName("a reference is 1..200 printable characters")
+    void referenceValidation() {
+        assertThatThrownBy(() -> referenced("n", " ")).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> referenced("n", "x".repeat(201))).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> referenced("n", "a\nb")).isInstanceOf(IllegalArgumentException.class);
+        assertThat(referenced("n", "x".repeat(200)).externalRef()).isPresent();
+    }
 }

@@ -8,11 +8,15 @@ include(
     "aimon-sandbox",
     "aimon-sandbox-testkit",
     "aimon-sandbox-opensandbox",
+    // Optional Spring Boot auto-configuration: `aimon.sandbox.*` properties onto the builders, and the wiring the
+    // integration guide used to have every host copy (docs/guide/aimon-core-integration.md §2.3).
+    "aimon-sandbox-spring-boot-starter",
 )
 
 project(":aimon-sandbox").projectDir = file("modules/aimon-sandbox")
 project(":aimon-sandbox-testkit").projectDir = file("modules/aimon-sandbox-testkit")
 project(":aimon-sandbox-opensandbox").projectDir = file("modules/aimon-sandbox-opensandbox")
+project(":aimon-sandbox-spring-boot-starter").projectDir = file("modules/aimon-sandbox-spring-boot-starter")
 
 // No BOM, and that is a decision rather than an omission.
 //

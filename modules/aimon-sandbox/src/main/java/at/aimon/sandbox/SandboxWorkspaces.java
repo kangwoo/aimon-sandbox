@@ -1,5 +1,7 @@
 package at.aimon.sandbox;
 
+import java.util.Collection;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 
@@ -11,6 +13,7 @@ import at.aimon.sandbox.workspace.SandboxWorkspaceId;
 import at.aimon.sandbox.workspace.SandboxWorkspaceManager;
 import at.aimon.sandbox.workspace.SessionOptionsView;
 import at.aimon.sandbox.workspace.SessionSandboxOptions;
+import at.aimon.sandbox.workspace.TenantId;
 import at.aimon.sandbox.workspace.WorkspaceQuery;
 import at.aimon.sandbox.workspace.WorkspaceView;
 
@@ -38,8 +41,10 @@ import at.aimon.sandbox.workspace.WorkspaceView;
  * <p>
  * <b>A shared workspace is one trust domain.</b> Every session attached to it can read and change every file —
  * including the other sessions' shell state under {@code /workspace/.aimon-shell/}, which each command sources — and
- * uses the same profile credentials. Files do not outlive the sandbox yet: a slot ends after its profile's
- * {@code terminate-after}, and the next use starts from an empty {@code /workspace}.
+ * uses the same profile credentials. A slot ends after its profile's {@code terminate-after}, and the next use starts
+ * from an empty {@code /workspace} — unless the profile keeps its root on the workspace volume
+ * ({@code persistent-root},
+ * docs/design/workspace-sandbox-filesystem.md §8.5), which a managed workspace keeps until it is purged.
  */
 public final class SandboxWorkspaces {
 
@@ -62,10 +67,29 @@ public final class SandboxWorkspaces {
     }
 
     /**
+     * The same management, with every principal a call names — the caller, and a session's owner — acting in
+     * {@code tenant} (docs/design/workspace-sandbox-binding.md §4): for a host whose principals belong to several
+     * tenants, which the principal alone cannot tell apart. The tenant resolver's {@code resolve(principal, tenant)}
+     * must accept each principal there, or the call is rejected; a workspace created through it is owned in
+     * {@code tenant}. Cheap: make one per call.
+     *
+     * <pre>{@code
+     * sandbox.workspaces().inTenant(TenantId.of(ouId)).create(CreateWorkspace.named("build"), alice);
+     * }</pre>
+     *
+     * @param tenant
+     *            the tenant the calls act in
+     * @return the management scoped to it
+     */
+    public SandboxWorkspaces inTenant(TenantId tenant) {
+        return new SandboxWorkspaces(manager.inTenant(Objects.requireNonNull(tenant, "tenant must not be null")));
+    }
+
+    /**
      * Creates a managed workspace under a new {@code wsm:} id and provisions its {@code primary} slot before returning;
-     * the wait is bounded by {@code provision-timeout}. Repeating a call creates a second workspace — a caller that
-     * lost
-     * the response finds it by {@link #list} (name, creation time).
+     * the wait is bounded by {@code provision-timeout}. Repeating a call creates a second workspace unless the request
+     * carries an {@link CreateWorkspace#externalRef() externalRef}: then the same owner's repeat returns the first one
+     * (and retries its provisioning) — the safe retry after a lost answer.
      *
      * <p>
      * With {@code require-principal} off, a call without a principal creates an {@code anonymous}-owned workspace,
@@ -114,6 +138,19 @@ public final class SandboxWorkspaces {
      */
     public Optional<WorkspaceView> describe(SandboxWorkspaceId id, Principal caller) {
         return manager.describe(id, caller);
+    }
+
+    /**
+     * Several workspaces in one read.
+     *
+     * @param ids
+     *            the workspaces, at most {@link WorkspaceQuery#MAX_LIMIT}
+     * @param caller
+     *            the principal asking
+     * @return the views, ordered by id; an id that does not exist and one the caller may not use are both absent
+     */
+    public Map<SandboxWorkspaceId, WorkspaceView> describe(Collection<SandboxWorkspaceId> ids, Principal caller) {
+        return manager.describeAll(ids, caller);
     }
 
     /**

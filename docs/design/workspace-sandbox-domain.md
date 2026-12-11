@@ -154,6 +154,7 @@ incarnation 은 샌드박스의 멱등 키와 공유 볼륨 이름에 들어간�
 ```java
 public interface SandboxWorkspaceStore {
     Optional<SandboxWorkspace> find(SandboxWorkspaceId id);
+    default List<SandboxWorkspace> findAll(Collection<SandboxWorkspaceId> ids);   // find per id unless overridden
     SandboxWorkspace createIfAbsent(SandboxWorkspace initial);          // returns the stored one
     SandboxWorkspace update(SandboxWorkspaceId id, long expectedVersion,
                             SandboxWorkspace next);                     // throws StaleVersionException
@@ -166,7 +167,10 @@ public interface SandboxWorkspaceStore {
 - `update` 는 레코드가 아직 `expectedVersion` 일 때만 바꾼다. 레코드가 바뀌었거나 없으면 `StaleVersionException` 이다
 - `delete` 는 janitor 가 기한 지난 CLOSED 레코드를 지울 때 쓴다. 버전으로 보호하므로 그 사이 들어온 `reopen` 을 지우지 않는다. 레코드가
   이미 없으면 성공이다
-- `scan` 의 필터는 상태 집합 · 테넌트 · owner · origin · `lastActivityAt` 이전 · `stateSince` 이전이고, id 순으로 `afterId` 뒤에서 `limit`
+- `findAll` 은 id 묶음 조회다(운영자 · 소유자의 묶음 `describe`, [관리 §4](workspace-sandbox-management.md)). 기본 구현은 id 마다
+  `find` 를 부르고, 한 질의로 읽을 수 있는 저장소(`WHERE id IN (...)`, `$in`)는 재정의한다. 매니저는 돌려받은 레코드가 물은 id 인지
+  다시 검사한다
+- `scan` 의 필터는 상태 집합 · 테넌트 · owner · origin · host 참조(`externalRef`) · `lastActivityAt` 이전 · `stateSince` 이전이고, id 순으로 `afterId` 뒤에서 `limit`
   개까지 돌려준다. 매니저는 owner · origin 으로 거른 결과(소유한 워크스페이스 목록, 관리형 개수 상한)를 필터로 **다시 검사한다** —
   나중에 더한 owner · origin 필터를 모르고 무시하는 저장소도 있기 때문이다
 
@@ -214,9 +218,37 @@ public interface SandboxWorkspaceStore {
 - 멀티 노드 배포에서 `InMemory` 저장소를 쓰면 각 노드의 janitor 가 다른 노드의 샌드박스를 레코드 없는 ORPHAN 으로 보고 회수한다. 이 모듈은
   그 구성을 감지하지 못한다. 그래서 이것은 운영 계약이다 — 노드가 둘 이상이면 영속 저장소가 필요하다
 
+**멀티 노드는 저장소의 계약이다.** 영속 저장소는 두 계약 스위트에 더해 testkit 의 `MultiNodeStoreContract`(여러 노드가 그 저장소를
+함께 쓰며 경합하는 시나리오)를 통과해야 멀티 노드 배포를 받친다([테스트 §4](workspace-sandbox-testing.md),
+[수명 §6.4](workspace-sandbox-lifecycle.md)). 호스트가 자기 저장소(JPA · MongoDB 등)를 쓸 때 레코드 본문은 §4.5 의 코덱으로 둔다.
+
 **(계획 — 구현 단계 6)** 영속 구현 `aimon-sandbox-store-jdbc` 가 워크스페이스 저장소와 세션 옵션 저장소(§5)를 함께 덮고, 두 저장소의 계약
 스위트를 통과한다. 이 구현이 생기기 전까지 [개요 §1.1](workspace-sandbox.md) 의 멀티 노드 목표는 달성되지 않은 것으로 본다. 레코드 스키마를
 굳히기 전에 워크스페이스 단위 seed 매개변수를 정해야 한다([설정 §6](workspace-sandbox-configuration.md)) — 레코드 모양을 바꾸는 결정이다.
+
+### 4.5 레코드 코덱
+
+`SandboxRecordCodec` 은 두 레코드(`SandboxWorkspace` · `SessionSandboxOptions`)의 직렬화 형식을 라이브러리가 소유하게 한다. 호스트의
+영속 저장소는 본문을 한 컬럼(JSON · 문서 필드)에 두고, version 과 필터에 쓰는 값(상태 · owner · origin · `externalRef` · 세션 옵션의
+`workspace`)만 따로 컬럼으로 뽑는다. 필드를 손으로 옮기지 않으므로 라이브러리가 필드를 더해도 저장소를 고칠 일이 없다 — 0.1.1 의
+"새 필드를 영속하라" 같은 업그레이드 요구가 사라진다.
+
+```java
+String body = SandboxRecordCodec.encodeWorkspace(record);            // version 은 넣지 않는다 — 저장소의 것이다
+SandboxWorkspace read = SandboxRecordCodec.decodeWorkspace(body, version);
+String opts = SandboxRecordCodec.encodeSessionOptions(options);
+SessionSandboxOptions back = SandboxRecordCodec.decodeSessionOptions(opts, version);
+```
+
+- **형식.** `format` 번호(지금 1)와 version 을 뺀 모든 필드를 가진 JSON 객체다. `Instant` 는 정밀도를 잃지 않는 ISO-8601 이고, 없는
+  선택 값은 빠진다.
+- **하위 호환.** 앞선 형식을 모두 읽는다. 본문에 없는 필드는 그 필드가 생기기 전의 레코드가 갖던 값이 된다(`origin` 은 `DERIVED`,
+  `name` · `externalRef` 는 없음, `quota` 는 기본값).
+- **모르는 것은 거부한다.** 더 나중 형식이나 모르는 필드는 `IllegalArgumentException` 이다. 버리고 읽으면 그 노드가 다음 쓰기에서
+  필드를 잃기 때문이다. 그래서 필드를 더하는 릴리스는 형식 번호를 올리고, 섞인 버전의 rolling upgrade 는 새 노드가 쓴 레코드에서 조용히
+  잃지 않고 크게 실패한다. 한 배포의 노드는 함께 올린다.
+- **검증.** 두 저장소 계약 스위트는 `SandboxTestRecords` 의 "모든 필드가 기본값이 아닌" 레코드가 그대로 왕복하는지 본다. 손으로 옮기는
+  저장소가 필드를 빠뜨리면 여기서 실패하고, 코덱을 쓰는 저장소는 실패하지 않는다.
 
 ## 5. 세션 옵션 저장소
 

@@ -19,13 +19,16 @@ import at.aimon.sandbox.provider.SandboxProviderException;
 
 /**
  * A connection to one {@link LocalProcessSandboxProvider} sandbox, and the path translation that makes a directory
- * look like a sandbox: {@code /workspace} ↔ {@code {dir}/workspace} in commands and output, and every absolute sandbox
+ * look like a sandbox: {@code /workspace} ↔ {@code {dir}/workspace} — and {@code /shared}, where a workspace volume
+ * may be mounted, ↔ {@code {dir}/shared} — in commands and output, and every absolute sandbox
  * path ↔ {@code {dir}/path} in the files API.
  */
 final class LocalConnection implements SandboxConnection {
 
     /** {@code /workspace} where a path starts: not preceded or followed by a path character. */
     private static final Pattern WORKSPACE = Pattern.compile("(?<![\\w.\\-/~])/workspace(?![\\w.\\-])");
+    /** {@code /shared}, the same way. */
+    private static final Pattern SHARED = Pattern.compile("(?<![\\w.\\-/~])/shared(?![\\w.\\-])");
     private static final Pattern SHA256SUM = Pattern.compile("/usr/bin/sha256sum(?![\\w.\\-])");
 
     private final LocalProcessSandboxProvider.LocalSandbox sandbox;
@@ -73,11 +76,14 @@ final class LocalConnection implements SandboxConnection {
     String translateCommand(String command) {
         final String workspace = Matcher.quoteReplacement(sandbox.dir.resolve("workspace").toString());
         final String sha = Matcher.quoteReplacement(shims.resolve("sha256sum").toString());
-        return SHA256SUM.matcher(WORKSPACE.matcher(command).replaceAll(workspace)).replaceAll(sha);
+        final String shared = Matcher.quoteReplacement(sandbox.dir.resolve("shared").toString());
+        return SHA256SUM.matcher(SHARED.matcher(WORKSPACE.matcher(command).replaceAll(workspace)).replaceAll(shared))
+                .replaceAll(sha);
     }
 
     String translateOutput(String output) {
-        return output.replace(sandbox.dir.resolve("workspace").toString(), "/workspace");
+        return output.replace(sandbox.dir.resolve("workspace").toString(), "/workspace")
+                .replace(sandbox.dir.resolve("shared").toString(), "/shared");
     }
 
     @Override

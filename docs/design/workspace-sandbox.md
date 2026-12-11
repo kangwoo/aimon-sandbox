@@ -382,18 +382,22 @@ OpenSandboxProvider  ──>  OpenSandbox API (/command)  ──>  execd in sand
 
 ## 8. 구현 상태
 
-0.1.x 는 아래 계획을 뺀 나머지를 구현한다. 요구 버전은 aimon-core 0.3.4(§6.3), OpenSandbox 1.2.0
+0.1.x 는 아래 계획을 뺀 나머지를 구현한다. 0.1.2 에서 들어온 것: 워크스페이스 볼륨(`persistentRoot` · `sharedAccess` 의 `/shared`
+마운트, 볼륨 조정, 내장 `VolumeReclaimer` — [파일 시스템 §8.5](workspace-sandbox-filesystem.md)), 죽은 노드의 셸 락 인계
+([셸 §3.4](workspace-sandbox-shell.md)), 여러 노드가 한 저장소를 쓰는 testkit 스위트([테스트 §4](workspace-sandbox-testing.md)),
+레코드 코덱([도메인 §4.5](workspace-sandbox-domain.md)), 요청 속성으로 정하는 테넌트([바인딩 §4](workspace-sandbox-binding.md)),
+프로파일 재적재([설정 §3.3](workspace-sandbox-configuration.md)), Spring Boot 스타터([설정 §2.3](workspace-sandbox-configuration.md)). 요구 버전은 aimon-core 0.3.4(§6.3), OpenSandbox 1.2.0
 ([OpenSandbox §1](workspace-sandbox-opensandbox.md)), Java 17 이다. 각 항목의 설계는 표의 문서가 `(계획 — 구현 단계 N)` 표지 아래
 갖는다.
 
 | 구현 단계 | 더하는 것 | 정본 |
 |---|---|---|
 | 5 — 멀티 슬롯 | `primary` 밖의 슬롯과 슬롯별 프로파일 고정 검사 | [도메인 §2.3](workspace-sandbox-domain.md) |
-| | 공유 볼륨 `/shared` 와 `sharedAccess`, 슬롯 사이의 bare 저장소 협업과 git seed | [파일 시스템 §8](workspace-sandbox-filesystem.md), [수명 §3](workspace-sandbox-lifecycle.md) |
-| | 볼륨 조정과 보존, 내장 `VolumeReclaimer` | [수명 §6.3](workspace-sandbox-lifecycle.md), [프로바이더 §5](workspace-sandbox-provider.md) |
+| | 슬롯 사이의 bare 저장소 협업과 git seed | [파일 시스템 §8](workspace-sandbox-filesystem.md), [수명 §3](workspace-sandbox-lifecycle.md) |
+| | 닫은 파생 워크스페이스의 볼륨 보존(`retainVolumeUntil`) | [수명 §7.1](workspace-sandbox-lifecycle.md) |
 | | 오케스트레이터 도구(`SandboxList` · `SandboxStart` · `SandboxStop`) | [바인딩 §7](workspace-sandbox-binding.md) |
 | | 워크스페이스 쿼터 집행(지금은 레코드에 기록만 한다) | [보안 §8](workspace-sandbox-security.md) |
-| 6 — 영속 저장소 · 멀티 노드 | `aimon-sandbox-store-jdbc`, 실제 프로세스 여럿의 멀티 노드 검증, 죽은 노드가 쥔 셸 락 인계 | [도메인 §4.4](workspace-sandbox-domain.md), [셸 §3](workspace-sandbox-shell.md), [테스트 §4](workspace-sandbox-testing.md) |
+| 6 — 영속 저장소 | `aimon-sandbox-store-jdbc`, 실제 프로세스 여럿으로 도는 멀티 노드 검증 | [도메인 §4.4](workspace-sandbox-domain.md), [테스트 §4](workspace-sandbox-testing.md) |
 | 7 — 수명 최적화 | pause/resume(`PAUSE_RESUME`)과 `DRIFT` 판정 | [수명 §4](workspace-sandbox-lifecycle.md), [수명 §6.2](workspace-sandbox-lifecycle.md) |
 | | warm pool | [프로바이더 §7](workspace-sandbox-provider.md) |
 | | 샌드박스 worktree 로 워크플로 격리 브랜치(`isolate()`), `SandboxWorktrees` | [파일 시스템 §7](workspace-sandbox-filesystem.md) |
@@ -405,10 +409,9 @@ OpenSandboxProvider  ──>  OpenSandbox API (/command)  ──>  execd in sand
 | 설정 | 거부 문구의 요지 | 풀리는 단계 |
 |---|---|---|
 | 프로파일 `pauseAfter` | `PAUSE_RESUME` 이 필요하다 | 7 |
-| 프로파일 `sharedAccess` 가 `none` 이 아님 | 공유 볼륨이 필요하다 | 5 |
 | 프로파일 `seed` | seed 를 지원하지 않는다 | 5 |
 
-목록은 [설정 §3](workspace-sandbox-configuration.md) 의 기동 검사 가운데 이 셋이다. 기동이 아니라 실행 때 거부되는 것도 있다 —
+목록은 [설정 §3](workspace-sandbox-configuration.md) 의 기동 검사 가운데 이 둘이다. 기동이 아니라 실행 때 거부되는 것도 있다 —
 바인딩이 `primary` 밖의 슬롯을 고르면 그 실행의 환경이 사용 불가가 된다(구현 단계 5). 지금 프로바이더는 `PAUSE_RESUME` ·
 `SNAPSHOT` · `FORK` 를 광고하지 않는다.
 

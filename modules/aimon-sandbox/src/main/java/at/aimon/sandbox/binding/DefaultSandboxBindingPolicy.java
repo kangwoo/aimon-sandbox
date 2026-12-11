@@ -46,13 +46,14 @@ public final class DefaultSandboxBindingPolicy implements SandboxBindingPolicy {
 
     @Override
     public SandboxBinding bind(BindingContext context) {
-        final WorkspaceOwner caller = callers.callerOf(context.principal());
+        final CallerResolver scoped = callers.forRequest(context.requestAttributes());
+        final WorkspaceOwner caller = scoped.callerOf(context.principal());
         final SandboxBinding.Builder binding = SandboxBinding.builder().caller(caller);
         final Optional<SessionId> session = context.sessionId();
         final Optional<ExecutionId> execution = context.executionId();
         if (session.isPresent()) {
             binding.workspaceId(SandboxWorkspaceId.of("ws:" + session.get().value()))
-                    .owner(sessionOwner(session.get(), caller)).shellKey(ShellKey.session(session.get()));
+                    .owner(sessionOwner(scoped, session.get(), caller)).shellKey(ShellKey.session(session.get()));
         } else if (execution.isPresent()) {
             binding.workspaceId(SandboxWorkspaceId.of("ws:" + execution.get().value())).owner(caller)
                     .shellKey(ShellKey.execution(execution.get()));
@@ -69,11 +70,11 @@ public final class DefaultSandboxBindingPolicy implements SandboxBindingPolicy {
         return binding.slot(slot).requiredProfile(profile).build();
     }
 
-    private WorkspaceOwner sessionOwner(SessionId session, WorkspaceOwner caller) {
+    private WorkspaceOwner sessionOwner(CallerResolver scoped, SessionId session, WorkspaceOwner caller) {
         if (sessionOwners == null) {
             return caller;
         }
-        return sessionOwners.ownerOf(session).map(callers::ownerOf)
+        return sessionOwners.ownerOf(session).map(scoped::ownerOf)
                 .orElseThrow(() -> new BindingRejectedException("the owner of session " + session.value()
                         + " is not known: set SubmitRequest.owner(...) on the submit that creates the session, or "
                         + "answer it from your SessionOwnerLookup"));

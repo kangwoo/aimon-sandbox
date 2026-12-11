@@ -63,6 +63,30 @@ public final class OpenSandboxProviderConfig {
         DNS_NFT
     }
 
+    /**
+     * The access mode a workspace volume's claim is created with (docs/design/workspace-sandbox-opensandbox.md §3.4).
+     * A workspace of one slot needs only {@link #READ_WRITE_ONCE}; two sandboxes on one claim at once — a slot whose
+     * next generation starts on another node before the last one's pod is gone, or several slots on {@code /shared} —
+     * need {@link #READ_WRITE_MANY} and a StorageClass that serves it. Ignored by the Docker runtime.
+     */
+    public enum VolumeAccessMode {
+        /** {@code ReadWriteOnce}: the server's default. */
+        READ_WRITE_ONCE("ReadWriteOnce"),
+        /** {@code ReadWriteMany}. */
+        READ_WRITE_MANY("ReadWriteMany");
+
+        private final String kubernetes;
+
+        VolumeAccessMode(String kubernetes) {
+            this.kubernetes = kubernetes;
+        }
+
+        /** @return the Kubernetes name */
+        public String kubernetes() {
+            return kubernetes;
+        }
+    }
+
     /** An operator declaration: something the operator put in place and AIMON cannot see from outside. */
     public enum Declaration {
         /** Not declared: the capability is not advertised. */
@@ -129,6 +153,9 @@ public final class OpenSandboxProviderConfig {
     private final Map<String, CredentialDefinition> credentials;
     private final List<HostPort> controlPlaneProbes;
     private final VolumeReclaimer volumeReclaimer;
+    private final String volumeStorageClass;
+    private final String volumeStorage;
+    private final VolumeAccessMode volumeAccessMode;
     private final boolean useServerProxy;
     private final Duration requestTimeout;
     private final Duration createTimeout;
@@ -154,6 +181,9 @@ public final class OpenSandboxProviderConfig {
                 ? List.copyOf(builder.controlPlaneProbes)
                 : derivedProbes(endpoint, runtime);
         this.volumeReclaimer = builder.volumeReclaimer;
+        this.volumeStorageClass = builder.volumeStorageClass;
+        this.volumeStorage = builder.volumeStorage;
+        this.volumeAccessMode = builder.volumeAccessMode;
         this.useServerProxy = builder.useServerProxy;
         this.requestTimeout = builder.requestTimeout;
         this.createTimeout = builder.createTimeout;
@@ -286,6 +316,21 @@ public final class OpenSandboxProviderConfig {
         return Optional.ofNullable(volumeReclaimer);
     }
 
+    /** @return {@code volume.storage-class}: the StorageClass of a new workspace volume's claim; absent, the default */
+    public Optional<String> volumeStorageClass() {
+        return Optional.ofNullable(volumeStorageClass);
+    }
+
+    /** @return {@code volume.storage}: the size a new workspace volume's claim requests ({@code 10Gi}) */
+    public Optional<String> volumeStorage() {
+        return Optional.ofNullable(volumeStorage);
+    }
+
+    /** @return {@code volume.access-mode}: absent, the server's default ({@code ReadWriteOnce}) */
+    public Optional<VolumeAccessMode> volumeAccessMode() {
+        return Optional.ofNullable(volumeAccessMode);
+    }
+
     /** @return {@code use-server-proxy}: reach execd through the server (the credential vault always does) */
     public boolean useServerProxy() {
         return useServerProxy;
@@ -361,6 +406,9 @@ public final class OpenSandboxProviderConfig {
         private Map<String, CredentialDefinition> credentials = Map.of();
         private List<HostPort> controlPlaneProbes;
         private VolumeReclaimer volumeReclaimer;
+        private String volumeStorageClass;
+        private String volumeStorage;
+        private VolumeAccessMode volumeAccessMode;
         private boolean useServerProxy;
         private Duration requestTimeout = Duration.ofSeconds(30);
         private Duration createTimeout = Duration.ofSeconds(90);
@@ -429,6 +477,25 @@ public final class OpenSandboxProviderConfig {
 
         public Builder volumeReclaimer(VolumeReclaimer volumeReclaimer) {
             this.volumeReclaimer = volumeReclaimer;
+            return this;
+        }
+
+        /**
+         * How a workspace volume's claim is created when it does not exist yet (Kubernetes; the Docker runtime ignores
+         * all three). Each may be {@code null}: the server's default.
+         *
+         * @param storageClass
+         *            the StorageClass
+         * @param storage
+         *            the requested size, e.g. {@code 10Gi}
+         * @param accessMode
+         *            the access mode
+         * @return this builder
+         */
+        public Builder volumeClaim(String storageClass, String storage, VolumeAccessMode accessMode) {
+            this.volumeStorageClass = storageClass;
+            this.volumeStorage = storage;
+            this.volumeAccessMode = accessMode;
             return this;
         }
 

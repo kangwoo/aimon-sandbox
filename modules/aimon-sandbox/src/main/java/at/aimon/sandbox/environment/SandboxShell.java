@@ -153,6 +153,26 @@ final class SandboxShell implements VirtualShell {
 
     static final String KILLED_NOTICE = "the command was killed; its cd/export were not applied";
 
+    /** The notice of a command that ran after taking the shell over from a dead node (§3.4). */
+    static final String TAKEN_OVER_NOTICE = "the previous command in this shell, from another node that stopped "
+            + "responding, was terminated; its cd/export were not applied";
+
+    /** How long the takeover check may take; it reads two files and signals one process group. */
+    private static final Duration TAKEOVER_TIMEOUT = Duration.ofSeconds(15);
+
+    /**
+     * How many lock heartbeat intervals a holder's node may miss before it counts as dead (§3.4): one late write is
+     * load, three in a row is a node that is gone.
+     */
+    static final int MISSED_HEARTBEATS = 3;
+
+    /**
+     * Drawn once per JVM and recorded with the node id as the shell's holder: a node restarted under the same
+     * configured
+     * {@code node-id} is another holder, so it can take over the shell its dead predecessor left locked (§3.4).
+     */
+    private static final String JVM_INCARNATION = Long.toString(new SecureRandom().nextLong() & Long.MAX_VALUE, 36);
+
     static final String CANCELLED_MESSAGE = "the command was cancelled and killed";
 
     static final String CANCELLED_BEFORE_START_MESSAGE = "the command was cancelled before it started";
@@ -297,8 +317,67 @@ final class SandboxShell implements VirtualShell {
                 // Tripped while provisioning or waiting for the lock: neither wait is aborted, the command is.
                 throw cancelledBeforeStart();
             }
-            return run(slot, plan, options);
+            try {
+                return run(slot, plan, options);
+            } catch (LockBusyException busy) {
+                // Another node held the shell for the whole lock wait (§3.4): take it over when that node is dead,
+                // then run once more — a fresh plan, the first one's run files are gone. Never a loop: a second busy
+                // lock is the answer.
+                final int takeover = takeOver(slot);
+                if (takeover != ShellWrapper.TAKEOVER_KILLED_EXIT && takeover != ShellWrapper.TAKEOVER_GONE_EXIT) {
+                    throw busy;
+                }
+                if (cancellation.isCancelled()) {
+                    throw cancelledBeforeStart();
+                }
+                final ShellCommandResult result = run(slot, plan(text, options, true, listener), options);
+                return takeover == ShellWrapper.TAKEOVER_KILLED_EXIT ? withNotice(result, TAKEN_OVER_NOTICE) : result;
+            }
         }
+    }
+
+    /** A foreground command's lock stayed busy for the whole lock wait: another node holds the shell. */
+    private static final class LockBusyException extends ShellExecutionException {
+        private static final long serialVersionUID = 1L;
+
+        private LockBusyException(String message) {
+            super(message, null, "", "", false, List.of());
+        }
+    }
+
+    /**
+     * Runs the takeover check (§3.4) and answers its exit code; any failure to run it answers "alive", which leaves
+     * the busy answer in place.
+     */
+    private int takeOver(ConnectedSlot slot) {
+        final String directory = ShellWrapper.directory(binding.shellKey().directoryName());
+        final Duration stale = settings.activityWriteInterval().multipliedBy(MISSED_HEARTBEATS);
+        final ExecSpec spec = ExecSpec.builder().command(ShellWrapper.takeover(directory, holder(), stale))
+                .workingDirectory(ShellWrapper.EXEC_DIRECTORY).timeout(TAKEOVER_TIMEOUT).maxCaptureBytes(4096).build();
+        try {
+            final int exit = slot.connection().run(spec, OutputSink.DISCARD).await(TAKEOVER_TIMEOUT).exitCode();
+            if (exit == ShellWrapper.TAKEOVER_KILLED_EXIT) {
+                log.warn("Took over shell {} of {}: the node holding it let its lock heartbeat go stale for {}",
+                        binding.shellKey().value(), slot.ref(), stale);
+            } else if (exit == ShellWrapper.TAKEOVER_UNVERIFIABLE_EXIT) {
+                log.warn("Shell {} of {} is held by a node that looks dead, but its process records no start time; "
+                        + "it is left alone", binding.shellKey().value(), slot.ref());
+            }
+            return exit;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return ShellWrapper.TAKEOVER_ALIVE_EXIT;
+        } catch (RuntimeException e) {
+            log.debug("The takeover check of shell {} failed: {}", binding.shellKey().value(), e.toString());
+            return ShellWrapper.TAKEOVER_ALIVE_EXIT;
+        }
+    }
+
+    private static ShellCommandResult withNotice(ShellCommandResult result, String notice) {
+        final List<String> notices = new ArrayList<>(result.notices());
+        notices.add(notice);
+        return new ShellCommandResult(result.exitCode(), result.stdout(), result.stderr(), result.duration(),
+                result.outputTruncated(), notices);
     }
 
     /**
@@ -355,7 +434,7 @@ final class SandboxShell implements VirtualShell {
         final Duration timeout = options.getTimeout();
         final long max = options.getMaxCaptureBytes() != null ? options.getMaxCaptureBytes() : DEFAULT_MAX_CAPTURE;
         final ShellWrapper.Invocation invocation = new ShellWrapper.Invocation().command(text).directory(directory)
-                .runPrefix(runPrefix).root(binding.root()).nodeId(settings.nodeId()).nonce(nonce)
+                .runPrefix(runPrefix).root(binding.root()).nodeId(holder()).nonce(nonce)
                 .lockWait(settings.shellLockWait()).timeout(timeout).maxBytes(max)
                 .redirectErrorStream(options.isRedirectErrorStream()).workingDirectory(options.getWorkingDirectory())
                 .environment(options.getEnvironment()).privateDirectory(privateDirectory);
@@ -827,7 +906,7 @@ final class SandboxShell implements VirtualShell {
             throw timeout(files, run, outcome);
         }
         if (run.foreground && outcome.exitCode() == ShellWrapper.LOCK_BUSY_EXIT) {
-            throw new ShellExecutionException(busyLockMessage(slot), null, "", "", false, List.of());
+            throw new LockBusyException(busyLockMessage(slot));
         }
         if (run.privateDirectory != null && outcome.exitCode() == ShellWrapper.RUN_FILES_TAMPERED_EXIT) {
             throw tampered();
@@ -1041,8 +1120,28 @@ final class SandboxShell implements VirtualShell {
                 + "; retry once it finishes";
     }
 
+    /** This JVM as the shell's holder: the node id and the JVM's incarnation, one token. */
+    private String holder() {
+        return settings.nodeId() + "/" + JVM_INCARNATION;
+    }
+
+    /**
+     * Writes the lock heartbeat only while this JVM holds the shell, by its owner record: a command still waiting in
+     * {@code flock} must not refresh the heartbeat of the holder it is waiting for — nor overwrite it with its own,
+     * which
+     * would leave the holder's liveness to the age of its owner record and get a live command killed (§3.4).
+     */
     private void writeHeartbeat(SandboxFiles files, String path) {
-        final byte[] content = (settings.nodeId() + " " + clock.millis() + "\n").getBytes(StandardCharsets.UTF_8);
+        final String owner = path.substring(0, path.lastIndexOf('/')) + "/owner";
+        try (InputStream in = files.read(owner, 0, 512)) {
+            final String recorded = new String(in.readAllBytes(), StandardCharsets.UTF_8).strip();
+            if (!recorded.startsWith(holder() + " ")) {
+                return;
+            }
+        } catch (IOException | RuntimeException e) {
+            return;
+        }
+        final byte[] content = (holder() + " " + clock.millis() + "\n").getBytes(StandardCharsets.UTF_8);
         files.write(path, new ByteArrayInputStream(content), content.length, WriteMode.CREATE_OR_REPLACE);
     }
 

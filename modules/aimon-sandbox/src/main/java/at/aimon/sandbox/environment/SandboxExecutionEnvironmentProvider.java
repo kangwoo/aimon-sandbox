@@ -116,11 +116,13 @@ public final class SandboxExecutionEnvironmentProvider implements ExecutionEnvir
      * The policy chooses the workspace, owner, slot and root; the caller is always the request's principal through the
      * assembly's gate, whatever the policy set. The manager's owner check is the second tenant line
      * (docs/design/workspace-sandbox-binding.md §5): a policy that hands out another tenant's workspace, or names its
-     * owner as the caller, is still stopped there.
+     * owner as the caller, is still stopped there. A request that names its tenant ({@code sandbox.tenant}) places the
+     * caller in it, when the tenant resolver accepts the principal there.
      */
     private SandboxBinding bindRoot(EnvironmentRequest request) {
-        return policy.bind(BindingContext.from(request)).toBuilder().caller(callers.callerOf(request.principal()))
-                .build();
+        final BindingContext context = BindingContext.from(request);
+        return policy.bind(context).toBuilder()
+                .caller(callers.forRequest(context.requestAttributes()).callerOf(request.principal())).build();
     }
 
     /**
@@ -153,8 +155,10 @@ public final class SandboxExecutionEnvironmentProvider implements ExecutionEnvir
         // (0.3.1+) forwards the principal its parent was resolved with, so a fork without one acts as a root without
         // one would — refused under require-principal, anonymous otherwise — and the owner check still decides whether
         // that caller may use the parent's workspace (docs/design/workspace-sandbox-binding.md §3, §4, §5). It never
-        // inherits the parent's caller.
-        final WorkspaceOwner caller = callers.callerOf(request.principal());
+        // inherits the parent's caller — but acts in its tenant: a fork carries no request attributes, so a parent
+        // placed
+        // in a tenant its host named (sandbox.tenant) would otherwise leave its fork in the principal's default one.
+        final WorkspaceOwner caller = callers.inTenant(parentBinding.caller().tenant()).callerOf(request.principal());
         // A fork inherits mustExist (it must not create what its parent may not) but never the parent's switch: the
         // parent's environment announces and records it. Nor the session's bookkeeping: a fork never keeps a reset on
         // the session's record, since the parent, which read that record at its bind, could not tell its own later

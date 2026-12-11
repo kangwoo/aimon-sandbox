@@ -1,6 +1,10 @@
 package at.aimon.sandbox.workspace;
 
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 
 /**
@@ -20,6 +24,25 @@ public interface SandboxWorkspaceStore {
      * @return its record, or empty
      */
     Optional<SandboxWorkspace> find(SandboxWorkspaceId id);
+
+    /**
+     * Reads several records at once, for a host's listing of the workspaces it keeps ids of
+     * (docs/design/workspace-sandbox-domain.md §4). The default calls {@link #find} once per id; a store that can read
+     * them in one query ({@code WHERE id IN (...)}, {@code $in}) should override it. The result need not be one
+     * snapshot: each record is as {@link #find} would have returned it at some point during the call.
+     *
+     * @param ids
+     *            the workspaces; duplicates are read once
+     * @return the records that exist, in no particular order
+     */
+    default List<SandboxWorkspace> findAll(Collection<SandboxWorkspaceId> ids) {
+        Objects.requireNonNull(ids, "ids must not be null");
+        final List<SandboxWorkspace> found = new ArrayList<>();
+        for (SandboxWorkspaceId id : new LinkedHashSet<>(ids)) {
+            find(id).ifPresent(found::add);
+        }
+        return found;
+    }
 
     /**
      * Stores {@code initial} unless a record with its id exists. The version is 1 in a store that never held the id,

@@ -64,6 +64,7 @@ public final class SandboxProfile {
     private final Duration backgroundHeartbeatLimit;
     private final Duration backgroundCommandTimeout;
     private final SharedAccess sharedAccess;
+    private final boolean persistentRoot;
     private final SeedSpec seed;
     private final Set<Capability> insecureAllow;
     private final Set<String> runtimes;
@@ -85,6 +86,7 @@ public final class SandboxProfile {
                 "backgroundHeartbeatLimit must not be null");
         this.backgroundCommandTimeout = builder.backgroundCommandTimeout;
         this.sharedAccess = Objects.requireNonNull(builder.sharedAccess, "sharedAccess must not be null");
+        this.persistentRoot = builder.persistentRoot;
         this.seed = builder.seed;
         this.insecureAllow = builder.insecureAllow.isEmpty()
                 ? Set.of()
@@ -185,6 +187,24 @@ public final class SandboxProfile {
         return sharedAccess;
     }
 
+    /**
+     * Whether the workspace volume is mounted read-write at the default root {@code /workspace/repo}
+     * (docs/design/workspace-sandbox-filesystem.md §8.5): the working tree then outlives every sandbox of the slot —
+     * {@code terminate-after}, a loss, an operator's terminate — while the rest of {@code /workspace}, shell state
+     * included, starts empty with each new sandbox. For a workspace of one slot: two slots on one root would share a
+     * working tree. Needs {@code SHARED_VOLUME}; excludes {@link #sharedAccess()}, since one volume is mounted once.
+     *
+     * @return whether the root is on the workspace volume; {@code false} by default
+     */
+    public boolean persistentRoot() {
+        return persistentRoot;
+    }
+
+    /** @return whether a sandbox of this profile mounts the workspace volume, at the root or at {@code /shared} */
+    public boolean mountsWorkspaceVolume() {
+        return persistentRoot || sharedAccess != SharedAccess.NONE;
+    }
+
     /** @return the seed */
     public Optional<SeedSpec> seed() {
         return Optional.ofNullable(seed);
@@ -225,7 +245,7 @@ public final class SandboxProfile {
         if (runtimeClass != null) {
             required.add(Capability.RUNTIME_CLASS);
         }
-        if (sharedAccess != SharedAccess.NONE) {
+        if (mountsWorkspaceVolume()) {
             required.add(Capability.SHARED_VOLUME);
         }
         if (pauseAfter != null) {
@@ -254,7 +274,9 @@ public final class SandboxProfile {
                 "backgroundCommandTimeout=" + backgroundCommandTimeout(), "sharedAccess=" + sharedAccess,
                 "seed=" + seed, "insecureAllow=" + insecureAllow)
                 // Only when declared: every profile that declares none keeps the hash it had before runtimes existed.
-                + (runtimes.isEmpty() ? "" : "\nruntimes=" + runtimes);
+                + (runtimes.isEmpty() ? "" : "\nruntimes=" + runtimes)
+                // Likewise: a profile without a persistent root keeps its hash.
+                + (persistentRoot ? "\npersistentRoot=true" : "");
         try {
             return HexFormat.of()
                     .formatHex(MessageDigest.getInstance("SHA-256").digest(canonical.getBytes(StandardCharsets.UTF_8)));
@@ -286,6 +308,7 @@ public final class SandboxProfile {
         private Duration backgroundHeartbeatLimit = Duration.ofHours(1);
         private Duration backgroundCommandTimeout;
         private SharedAccess sharedAccess = SharedAccess.NONE;
+        private boolean persistentRoot;
         private SeedSpec seed;
         private Set<Capability> insecureAllow = Set.of();
         private Set<String> runtimes = Set.of();
@@ -380,6 +403,11 @@ public final class SandboxProfile {
         }
 
         /** {@code null} is none; startup refuses a name outside {@link SandboxProfile#SUPPORTED_RUNTIMES}. */
+        public Builder persistentRoot(boolean persistentRoot) {
+            this.persistentRoot = persistentRoot;
+            return this;
+        }
+
         public Builder runtimes(Set<String> runtimes) {
             this.runtimes = runtimes == null ? Set.of() : Set.copyOf(runtimes);
             return this;

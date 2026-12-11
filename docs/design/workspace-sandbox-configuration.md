@@ -31,7 +31,8 @@
 | `pauseAfter` | 없음 | **(계획 — 구현 단계 7)** 슬롯을 멈추는 idle 시간. `PAUSE_RESUME` 을 요구한다. 지금은 기동 시 거부한다 |
 | `backgroundHeartbeatLimit` | `1h` | heartbeat 상한 — 백그라운드 명령이 샌드박스를 깨워 두는 상한 — [셸 §7](workspace-sandbox-shell.md) |
 | `backgroundCommandTimeout` | `24h` | 백그라운드 상한 — 백그라운드 명령이 돌 수 있는 상한. 환경이 코어에 이 값을 돌려준다. `backgroundHeartbeatLimit` 과 독립이다 — [셸 §7](workspace-sandbox-shell.md) |
-| `sharedAccess` | `none` | `/shared` 마운트 모드 `rw` · `ro` · `none`. **(계획 — 구현 단계 5)** `none` 밖의 값은 지금 기동 시 거부한다 — [파일 시스템 §8](workspace-sandbox-filesystem.md) |
+| `sharedAccess` | `none` | 워크스페이스 볼륨의 `/shared` 마운트 모드 `rw` · `ro` · `none`. `none` 밖이면 `SHARED_VOLUME` 을 요구한다 — [파일 시스템 §8](workspace-sandbox-filesystem.md) |
+| `persistentRoot` | `false` | 워크스페이스 볼륨을 root `/workspace/repo` 에 `rw` 로 붙인다. 작업 트리가 샌드박스보다 오래 산다. `SHARED_VOLUME` 을 요구하고 `sharedAccess` 와 함께 쓸 수 없다 — [파일 시스템 §8.5](workspace-sandbox-filesystem.md) |
 | `seed` | 없음 | **(계획 — 구현 단계 5)** git 시드(원격 URL · ref · 읽기 전용 seed 자격 증명 이름). 지금은 기동 시 거부한다 — [수명 §3](workspace-sandbox-lifecycle.md) |
 | `insecureAllow` | `[]` | 일부러 면제하는 격리 capability. `HARDENED_SECURITY_CONTEXT` · `RUNTIME_CLASS` · `NETWORK_ISOLATION` 만 면제할 수 있다. 로컬 개발 전용이고 기동 때 면제마다 경고를 남긴다 — [프로바이더 §6](workspace-sandbox-provider.md) |
 | `runtimes` | `[]` | 이미지가 이미지 계약 밖에 갖춘 언어 런타임. 지금은 `python3` 만 쓸 수 있다. 서술자의 `runtimes()` 에 실리고 seed 가 확인한다 — [셸 엔진 §1](workspace-sandbox-shell-engine.md) |
@@ -47,7 +48,7 @@
 
 - `backgroundCommandTimeout` 은 적용되는 값(설정하지 않았으면 기본 24시간)으로 들어간다
 - `runtimes` 는 선언했을 때만 들어간다. 선언하지 않은 프로파일의 해시는 `runtimes` 의 영향을 받지 않으므로, 모듈을 올린 것만으로
-  영구 실패 슬롯이 다시 시도되지 않는다
+  영구 실패 슬롯이 다시 시도되지 않는다. `persistentRoot` 도 켰을 때만 들어간다
 
 ---
 
@@ -107,7 +108,8 @@ OpenSandbox 설정은 프로바이더 모듈이 소유한다. `aimon-sandbox` �
 | `runtimeClass` | 없음 — 서버의 런타임 클래스 이름과 종류(`GVISOR` · `KATA` · `OTHER`) |
 | `credentials` | `{}` — 자격 증명 바인딩 이름 → `CredentialDefinition`(범위 · 주입 방식 · 비밀 `Supplier`) |
 | `controlPlaneProbes` | `endpoint` 의 host:port, Kubernetes 면 `kubernetes.default.svc:443` 을 더함 |
-| `volumeReclaimer` | 없음 — 없으면 `SHARED_VOLUME` 을 광고하지 않는다. 내장 구현은 **(계획 — 구현 단계 5)** |
+| `volumeReclaimer` | 없음 — 없으면 `SHARED_VOLUME` 을 광고하지 않는다. 내장 구현은 `KubernetesVolumeReclaimer`(`inCluster(namespace)`) 와 `DockerVolumeReclaimer`(TCP 엔드포인트) — [OpenSandbox §3.4](workspace-sandbox-opensandbox.md) |
+| `volumeClaim(storageClass, storage, accessMode)` | 모두 없음 — 서버 기본값(`ReadWriteOnce`). 새 워크스페이스 볼륨 PVC 의 StorageClass · 크기 · access mode. Docker 런타임은 무시한다 |
 | `useServerProxy` | `false` |
 | `requestTimeout` · `createTimeout` | `30s` · `90s` |
 | `retry` | 최대 3회, 첫 지연 `500ms` 에서 두 배씩 — 멱등 호출만 |
@@ -115,11 +117,19 @@ OpenSandbox 설정은 프로바이더 모듈이 소유한다. `aimon-sandbox` �
 | `entrypoint` | `tail -f /dev/null` |
 | `defaultResources` | cpu `1` · memory `1Gi` — 프로파일이 자원을 주지 않을 때 보낸다 |
 
-### 2.3 속성 키 (제안)
+### 2.3 속성 키 — Spring Boot 스타터
 
-이 저장소에는 Spring 속성 바인딩이 없다. 아래 YAML 키는 Spring 스타터가 생기면 쓸 **제안된 이름**이고, 각 빌더 메서드가 그 키에
-대응한다(`provision-timeout` → `provisionTimeout(...)`). 지금 Spring 에서 쓰려면 호스트가 `@ConfigurationProperties` 로 받아 빌더에
-옮긴다([aimon-core 와 연동하기](../guide/aimon-core-integration.md)). 스타터는 §6 의 열린 질문이다.
+선택 모듈 `aimon-sandbox-spring-boot-starter` 가 `aimon.sandbox.*` 를 빌더로 옮긴다. 각 빌더 메서드가 그 키에 대응한다
+(`provision-timeout` → `provisionTimeout(...)`). 적지 않은 키는 라이브러리 기본값을 그대로 둔다 — 스타터는 자기 기본값을 두지 않는다.
+스타터가 하는 일과 빈 배선은 [aimon-core 와 연동하기](../guide/aimon-core-integration.md) §2.3 에 있다.
+
+- 배포 설정은 `aimon.sandbox.*`(`admission.max-running-per-tenant`, `quota.*` 는 묶음), 프로파일은 `aimon.sandbox.profiles.{이름}.*`
+  (`cpu` · `memory` · `disk` · `pids` 가 `resources` 가 된다), OpenSandbox 는 `aimon.sandbox.opensandbox.*`, 볼륨은
+  `aimon.sandbox.opensandbox.volume.*`(`storage-class` · `storage` · `access-mode` · `reclaimer: kubernetes|docker` · `namespace` ·
+  `docker-endpoint`)다.
+- 코드를 갖는 것 — 자격 증명 정의와 비밀 `Supplier`, 직접 만든 `VolumeReclaimer` — 는 `OpenSandboxConfigCustomizer` 빈으로 준다.
+  `WorkspaceSandbox.Builder` 의 나머지는 `WorkspaceSandboxCustomizer` 빈이다.
+- `seed` 는 바인딩하지 않는다. 아직 기동 시 거부되는 필드이기 때문이다.
 
 ```yaml
 aimon:
@@ -187,13 +197,14 @@ aimon:
   거부한다
 - 프로파일이 요구하는 capability 를 프로바이더가 모두 광고한다. 유도 규칙과 이유는 [프로바이더 §6](workspace-sandbox-provider.md)
 
-아직 구현되지 않은 기능을 쓰는 프로파일은 조용히 무시하지 않고 **거부한다** — `pauseAfter`(구현 단계 7), `sharedAccess` 가 `none`
-이 아닌 것(구현 단계 5), `seed`(구현 단계 5). 전체 구현 상태는 [개요 §8](workspace-sandbox.md).
+- `persistentRoot` 와 `sharedAccess`(`none` 밖)를 함께 쓰지 않는다 — 워크스페이스 볼륨은 한 번만 붙인다
+
+아직 구현되지 않은 기능을 쓰는 프로파일은 조용히 무시하지 않고 **거부한다** — `pauseAfter`(구현 단계 7), `seed`(구현 단계 5). 전체 구현 상태는 [개요 §8](workspace-sandbox.md).
 
 검사를 통과해도 경고는 남긴다 — `insecureAllow` 가 있는 프로파일마다, 그리고 `requirePrincipal` 인데 `maxRunningPerTenant` 가
 `UNLIMITED` 일 때.
 
-**(계획 — 구현 단계 5 · 7)** 공유 볼륨이 들어오면 `retainFor ≤ closedRetention` 을, 오케스트레이터 도구가 들어오면 그 허용
+**(계획 — 구현 단계 5 · 7)** 파생 워크스페이스 볼륨의 보존이 들어오면 `retainFor ≤ closedRetention` 을, 오케스트레이터 도구가 들어오면 그 허용
 프로파일이 모두 정의되어 있는지를(구현 단계 5), pause 가 들어오면 `pauseAfter < terminateAfter` 를(구현 단계 7) 검사한다.
 
 ### 3.2 `OpenSandboxProviderConfig`
@@ -211,6 +222,19 @@ aimon:
 
 경고만 남기는 것 — `egressEnforcement: DNS`(`EGRESS_POLICY` 를 광고하지 않는다. 이름만 거르고 주소를 막지 못하기 때문이다),
 Kubernetes 에서 `networkIsolation` 을 선언하고 `controlPlaneProbes` 를 유도값으로 둔 경우(§5.1).
+
+### 3.3 프로파일 재적재
+
+`WorkspaceSandbox.reloadProfiles(profiles, defaultProfile)` 는 실행 중에 프로파일 집합과 기본 프로파일을 바꾼다 — 새 프로파일 설정으로
+재배포한 것과 같은 일을 재시작 없이 한다.
+
+- 새 집합은 §3.1 의 검사를 먼저 통과해야 한다(같은 프로바이더 capability 로). 실패하면 `SandboxConfigurationException` 이고 아무것도
+  바뀌지 않는다.
+- 통과하면 레지스트리가 집합 전체를 한 번에 바꾼다. 읽는 쪽은 옛 집합이나 새 집합 하나를 보고, 둘이 섞인 것은 보지 않는다.
+- 재배포와 같은 의미다: 돌고 있는 샌드박스는 만들어진 그대로 돈다. 슬롯의 다음 generation 은 지금 설정된 같은 이름의 프로파일로
+  만든다(영구 실패 슬롯은 해시가 바뀌었으면 한 번 다시 시도한다, §1.2). 지운 프로파일로 만든 슬롯은 운영자가 끝낼 때까지 "no longer
+  configured" 로 답한다. 기본 프로파일은 이제부터 만드는 슬롯에 적용한다.
+- 프로파일은 노드 로컬이다. 멀티 노드 배포는 모든 노드에 재적재하고, 다 끝나기 전에는 노드마다 다른 집합으로 만든다.
 
 ---
 
@@ -297,9 +321,6 @@ execd 는 이미지에 넣지 않는다. OpenSandbox 가 주입한다 — Docker
 
 ## 6. 열린 질문
 
-- **Spring 스타터와 속성 바인딩.** 이 저장소에는 `aimon.sandbox.*` 속성 바인딩이 없다(§2.3). `OpenSandboxProviderConfig` 는
-  `apiKey` 와 자격 증명 비밀을 `Supplier` 로, `volumeReclaimer` 를 인스턴스로 받는다. 스타터가 생기면 속성을 빌더로 옮기는 방법 —
-  비밀의 출처, 빈 이름 — 을 그때 정한다
 - **워크스페이스 단위 seed 매개변수** *(구현 단계 6 의 영속 저장소 스키마를 굳히기 전에 닫는다)* — `seed`(원격 · ref · 자격 증명
   이름)는 프로파일에만 있다. 그래서 저장소나 브랜치가 티켓마다 다르면 프로파일을 저장소 수만큼 만들어야 하고, 테넌트마다 다른
   자격 증명을 쓸 방법이 없다. 병렬 해법 탐색(구현 단계 8)도 모든 실험 슬롯이 같은 기준 커밋에서 출발해야 하는데 `SandboxStart`

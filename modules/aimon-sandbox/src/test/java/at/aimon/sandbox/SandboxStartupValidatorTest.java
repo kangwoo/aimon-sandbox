@@ -82,9 +82,13 @@ class SandboxStartupValidatorTest {
     }
 
     @Test
-    void sharedAccessAndSeedAreRejectedUntilStepFive() {
+    void theWorkspaceVolumeNeedsSharedVolumeAndIsMountedOnceAndSeedIsStillRejected() {
         assertThat(violations(local().sharedAccess(SharedAccess.RW).build()))
-                .anyMatch(v -> v.contains("shared-access rw"));
+                .anyMatch(v -> v.contains("does not advertise [SHARED_VOLUME]"));
+        assertThat(violations(local().persistentRoot(true).build()))
+                .anyMatch(v -> v.contains("does not advertise [SHARED_VOLUME]"));
+        assertThat(violations(local().persistentRoot(true).sharedAccess(SharedAccess.RO).build()))
+                .anyMatch(v -> v.contains("mounted once"));
         assertThat(violations(local().seed(SeedSpec.git("https://x/r.git", null, null)).build()))
                 .anyMatch(v -> v.contains("seed is not supported"));
     }
@@ -266,5 +270,12 @@ class SandboxStartupValidatorTest {
         assertThat(violations(local().runtimes(Set.of("python3")).build())).isEmpty();
         assertThat(violations(local().runtimes(Set.of("python3", "node")).build()))
                 .anyMatch(v -> v.contains("runtimes may only name [python3], not [node]"));
+    }
+
+    @Test
+    void aNodeIdWithBlanksIsRefused() {
+        assertThat(
+                violations(SandboxTestProfiles.settings(local().build()).nodeId("pod 7").build(), LOCAL, false, false))
+                .anyMatch(v -> v.contains("node-id 'pod 7'"));
     }
 }

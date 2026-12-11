@@ -301,9 +301,10 @@ FAILED(`permanent`, 단계 `labels`)로 둔다. 인코딩 버그나 라벨 충�
 
 ## 5. 공유 볼륨
 
-**(계획 — 구현 단계 5)** 공유 볼륨을 쓰는 프로파일(`sharedAccess` 가 `none` 이 아닌 것)은 지금 기동 시 거부된다. 아래 SPI 와
-이름 규칙은 이미 있고, 그것을 쓰는 협업은 [파일 시스템 §8](workspace-sandbox-filesystem.md), 볼륨 조정은
-[수명 §6.3](workspace-sandbox-lifecycle.md)에서 다룬다.
+워크스페이스 볼륨을 붙이는 프로파일(`persistentRoot` 이거나 `sharedAccess` 가 `none` 이 아닌 것)은 `SHARED_VOLUME` 을 요구한다.
+쓰는 쪽은 [파일 시스템 §8](workspace-sandbox-filesystem.md), 볼륨 조정은 [수명 §6.3](workspace-sandbox-lifecycle.md)에서 다룬다.
+매니저는 볼륨 이름을 첫 샌드박스를 만들기 **전에** 레코드에 CAS 로 적는다. 그래서 조정이 레코드를 먼저 읽는 한, 만들어지는 중인
+볼륨을 고아로 보지 않는다.
 
 **공유 볼륨은 따로 만들지 않는다.** `CreateSpec` 이 볼륨 마운트(이름 · `rw`/`ro` · 크기 · storage class · access mode · 없으면
 만든다)를 선언하고, 워크스페이스의 첫 샌드박스 생성이 볼륨을 만든다. 삭제만 `SharedVolumes` 가 맡는다 — 샌드박스 생성과 달리
@@ -313,8 +314,10 @@ API 가 없어서, 주입한 `VolumeReclaimer` 가 곧 `SharedVolumes` 가 된�
 
 **공유 볼륨은 이름으로 식별한다.** 볼륨에는 라벨을 믿고 붙일 수 없다 — OpenSandbox 의 볼륨 선언에는 라벨 필드가 없고, 만들어진
 PVC 에도 라벨이나 ownerRef 가 없으며, Docker 의 named volume 은 만든 뒤 라벨을 바꿀 수 없다. 그래서 볼륨은 이름 규칙
-`aimon-{h(deployment)[:8]}-{h(workspaceId)[:16]}-{incarnation}`(DNS 라벨 63자 이내)으로 식별하고, `SharedVolumes.list` 는
-`aimon-{h(deployment)[:8]}-` 접두어로 찾는다. 실패한 생성이 자동으로 남긴 볼륨도 같은 접두어로 찾는다. 보존 여부 같은 상태는
+`aimon-{h(deployment)[:8]}-{h(workspaceId)[:16]}-{incarnation}`(40자, `SandboxLabels.volumeName`)으로 식별하고,
+`SharedVolumes.list` 는 `aimon-{h(deployment)[:8]}-` 접두어(`SandboxLabels.volumePrefix`)로 찾는다. 매니저는
+`list(Map.of(DEPLOYMENT, deployment))` 로 부르고, 라벨을 모르는 구현은 그 값에서 접두어를 만든다. incarnation 은 볼륨을 처음
+붙인 incarnation 이다 — 관리형 워크스페이스가 reopen 뒤에도 같은 볼륨을 쓰면 이름의 incarnation 은 옛것이다. 실패한 생성이 자동으로 남긴 볼륨도 같은 접두어로 찾는다. 보존 여부 같은 상태는
 볼륨이 아니라 레코드에 둔다([수명 §7](workspace-sandbox-lifecycle.md)). 볼륨을 지우는 구현은 이 접두어 밖의 볼륨을 보지 않는다.
 
 **서버의 볼륨 자동 삭제는 쓰지 않는다.** OpenSandbox 의 `deleteOnSandboxTermination` 을 켜면 볼륨을 만든 첫 샌드박스가 소유자가

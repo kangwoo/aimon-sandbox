@@ -32,6 +32,7 @@ public final class SandboxWorkspace {
     private final String name;
     private final String profile;
     private final SandboxSettings.WorkspaceAccess access;
+    private final String externalRef;
     private final WorkspaceState state;
     private final String incarnation;
     private final VolumeRef sharedVolume;
@@ -52,6 +53,7 @@ public final class SandboxWorkspace {
         this.name = builder.name;
         this.profile = builder.profile;
         this.access = builder.access;
+        this.externalRef = builder.externalRef;
         this.state = Objects.requireNonNull(builder.state, "state must not be null");
         this.incarnation = Objects.requireNonNull(builder.incarnation, "incarnation must not be null");
         this.sharedVolume = builder.sharedVolume;
@@ -73,10 +75,11 @@ public final class SandboxWorkspace {
 
     /** @return a builder holding this workspace's values */
     public Builder toBuilder() {
-        return new Builder().id(id).owner(owner).origin(origin).name(name).profile(profile).access(access).state(state)
-                .incarnation(incarnation).sharedVolume(sharedVolume).stateSince(stateSince).closeCause(closeCause)
-                .retainVolumeUntil(retainVolumeUntil).retainedVolumes(retainedVolumes).slots(slots).quota(quota)
-                .version(version).createdAt(createdAt).lastActivityAt(lastActivityAt);
+        return new Builder().id(id).owner(owner).origin(origin).name(name).profile(profile).access(access)
+                .externalRef(externalRef).state(state).incarnation(incarnation).sharedVolume(sharedVolume)
+                .stateSince(stateSince).closeCause(closeCause).retainVolumeUntil(retainVolumeUntil)
+                .retainedVolumes(retainedVolumes).slots(slots).quota(quota).version(version).createdAt(createdAt)
+                .lastActivityAt(lastActivityAt);
     }
 
     /** @return the id */
@@ -110,6 +113,14 @@ public final class SandboxWorkspace {
     /** @return this workspace's own access mode; empty means the deployment's {@code workspace-access} */
     public Optional<SandboxSettings.WorkspaceAccess> access() {
         return Optional.ofNullable(access);
+    }
+
+    /**
+     * @return the host's reference {@code create} was given: shown in views and the operator's listing, never to the
+     *         model; the key of a repeated {@code create}
+     */
+    public Optional<String> externalRef() {
+        return Optional.ofNullable(externalRef);
     }
 
     /** @return the lifecycle state */
@@ -214,9 +225,10 @@ public final class SandboxWorkspace {
         }
         return version == that.version && id.equals(that.id) && owner.equals(that.owner) && origin == that.origin
                 && Objects.equals(name, that.name) && Objects.equals(profile, that.profile) && access == that.access
-                && state == that.state && incarnation.equals(that.incarnation)
-                && Objects.equals(sharedVolume, that.sharedVolume) && Objects.equals(stateSince, that.stateSince)
-                && closeCause == that.closeCause && Objects.equals(retainVolumeUntil, that.retainVolumeUntil)
+                && Objects.equals(externalRef, that.externalRef) && state == that.state
+                && incarnation.equals(that.incarnation) && Objects.equals(sharedVolume, that.sharedVolume)
+                && Objects.equals(stateSince, that.stateSince) && closeCause == that.closeCause
+                && Objects.equals(retainVolumeUntil, that.retainVolumeUntil)
                 && retainedVolumes.equals(that.retainedVolumes) && slots.equals(that.slots) && quota.equals(that.quota)
                 && createdAt.equals(that.createdAt) && lastActivityAt.equals(that.lastActivityAt);
     }
@@ -240,6 +252,7 @@ public final class SandboxWorkspace {
         private String name;
         private String profile;
         private SandboxSettings.WorkspaceAccess access;
+        private String externalRef;
         private WorkspaceState state = WorkspaceState.OPEN;
         private String incarnation;
         private VolumeRef sharedVolume;
@@ -283,6 +296,11 @@ public final class SandboxWorkspace {
 
         public Builder access(SandboxSettings.WorkspaceAccess access) {
             this.access = access;
+            return this;
+        }
+
+        public Builder externalRef(String externalRef) {
+            this.externalRef = externalRef;
             return this;
         }
 

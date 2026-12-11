@@ -97,7 +97,7 @@ rule = strictest(배포 설정 unattached, 정의 sandbox.unattached, 세션 옵
 잘못된 값이면 제공자를 부르기 전에 환경을 사용 불가로 만든다. 포크 · 워크플로 단계 · CLI 탐침에는 늘 비어 있다. 요청 속성은 호스트가 주는
 값이므로 **모델 출력으로 채우지 않는다** — 이 모듈은 모델이 만든 값인지 가려내지 않으며, 권한 검사는 호스트가 무엇을 주든 적용된다.
 
-**요청 키는 `sandbox.workspace` 와 `sandbox.unattached` 둘뿐이고, 그 밖의 `sandbox.*` 키는 거부한다.** `sandbox.profile` 은 저신뢰 정의가
+**요청 키는 `sandbox.workspace` · `sandbox.unattached` · `sandbox.tenant`(§4) 셋뿐이고, 그 밖의 `sandbox.*` 키는 거부한다.** `sandbox.profile` 은 저신뢰 정의가
 신뢰 도메인을 고정하는 수단이라 submit 마다 덮게 하면 권한 결정이 정의 작성자에게서 옮겨 가고, 조용히 버린 배치 입력은 더 나쁜 실패다.
 
 **요청 속성은 그 실행만 옮기고 세션 옵션을 쓰지 않는다.** 실행 단위 값을 영속 상태로 바꾸면 다른 주체의 이후 턴까지 옮기게 되고, 그것은
@@ -155,6 +155,21 @@ rule = strictest(배포 설정 unattached, 정의 sandbox.unattached, 세션 옵
 **테넌트는 주입받는다.** 코어 `Principal` 은 `type` 과 `id` 만 갖고 테넌트 필드가 없다. 그래서 애플리케이션이
 `SandboxTenantResolver.resolve(Principal) → TenantId` 를 주입한다. 멀티 테넌트 배포(`requirePrincipal: true`)에서는 필수이고, 없으면 기동을
 거부한다([설정 §3](workspace-sandbox-configuration.md)). 단일 테넌트 배포의 기본 구현은 모든 주체를 한 테넌트로 본다.
+
+**호스트가 테넌트를 정하는 실행.** 한 사용자가 여러 조직(테넌트)에 속하면 주체만으로는 테넌트가 정해지지 않는다 — 같은 `USER:alice` 의 턴이
+조직 A 의 에이전트에서 오면 A, B 의 에이전트에서 오면 B 여야 한다. 그래서 호스트가 정한다.
+
+- **실행마다**: 요청 속성 `environment.sandbox.tenant`(`SandboxRequestAttributes.tenant(TenantId)`). 그 실행의 호출자와 세션 소유자를 그
+  테넌트에 둔다 — 파생 워크스페이스는 그 테넌트에 만들어지고, 관리형 워크스페이스는 그 테넌트의 것만 쓴다. 포크는 요청 속성을 받지 않으므로
+  부모 호출자의 테넌트에서 돈다. 다른 요청 속성처럼 호스트가 넣는 값이고 모델 출력으로 채우지 않는다.
+- **관리 호출마다**: `SandboxWorkspaces.inTenant(tenant)` · `SandboxAdministration.inTenant(tenant)`([관리 §4.2](workspace-sandbox-management.md)).
+
+주체 없는 실행(`requirePrincipal` 을 끈 배포)은 소속을 확인할 주체가 없으므로 기본 테넌트 밖을 지정할 수 없다 — 바인딩 거부다.
+
+정해진 테넌트는 해석기에 묻는다 — `SandboxTenantResolver.resolve(principal, requested)`. 기본 구현은 **닫혀 있다**: `resolve(principal)` 이
+준 자기 테넌트와 같을 때만 받는다. 그래서 테넌트를 지정해도 주체가 닿는 범위는 넓어지지 않는다. 여러 테넌트에 속하는 주체를 가진 호스트는
+이 메서드를 소속 검사로 재정의한다. 받아들이지 않으면(`null`, 다른 테넌트) 바인딩은 "principal … may not act in tenant …" 로 거부된다.
+테넌트가 정해진 뒤의 두 번째 방어선(owner · 테넌트 검사, §5)은 그대로다.
 
 **owner · caller · actor.** owner 는 워크스페이스의 소유자, caller 는 그 실행(또는 API 호출)의 주체다. 둘 다 `WorkspaceOwner(tenantId, principal)`
 이다. actor 는 운영자 쓰기 등에서 이벤트를 일으킨 주체로, [관리 §7](workspace-sandbox-management.md) 이 소유한다.
@@ -321,7 +336,8 @@ execd 의 uid 소유라, 같은 샌드박스의 실행끼리 서로의 파일과
 | 어느 출처도 세션 소유자를 모름(출처가 배선됨) | 바인딩 거부 — `SubmitRequest.owner(...)` 를 싣거나 `SessionOwnerLookup` 으로 답하라고 적는다(§4) |
 | 소유자 출처의 저장소 장애 | 바인딩 실패 → 사용 불가(§4) |
 | 세션 옵션 저장소를 읽을 수 없음 | 그 세션의 루트 바인딩이 사용 불가. ⓪ 이 적용되어도 같다. `per-session` 으로 넘어가지 않는다(§2) |
-| 요청 속성에 `sandbox.workspace` · `sandbox.unattached` 밖의 `sandbox.*` 키 | 바인딩 거부, 그 키를 적는다(§2) |
+| 요청 속성에 `sandbox.workspace` · `sandbox.unattached` · `sandbox.tenant` 밖의 `sandbox.*` 키 | 바인딩 거부, 그 키를 적는다(§2) |
+| 요청의 `sandbox.tenant` 를 해석기가 받아들이지 않음 · 빈 값 | 바인딩 거부(§4) |
 | 요청 · 정의의 `sandbox.workspace` 가 형식이 틀리거나 파생 `ws:` id | 바인딩 거부, 출처(요청 속성 또는 정의 이름)를 적는다(§2) |
 | 요청 · 정의의 `sandbox.unattached` 를 해석할 수 없음 | 바인딩 거부, 출처를 적는다(§2) |
 | 요청 속성 값이 String 이 아님 · 루틴의 속성 리졸버 실패 | 코어가 제공자를 부르기 전에 사용 불가로 만든다 |

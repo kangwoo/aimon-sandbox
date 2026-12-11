@@ -519,12 +519,19 @@ admin.terminateSlot(workspaceId, "primary", operator);   // 다음 사용 때 �
 
 ### 8.3 여러 노드
 
-**지금의 저장소(`InMemorySandboxWorkspaceStore` · `InMemorySessionOptionsStore`)는 한 노드 전용이다.** 여러 노드가 각자
-InMemory 저장소로 같은 `deployment` 를 쓰면 janitor 가 서로의 샌드박스를 고아로 보고 지운다. 영속 저장소(6단계)가 오기
-전에는 다음 중 하나로 한다.
+**기본 저장소(`InMemorySandboxWorkspaceStore` · `InMemorySessionOptionsStore`)는 한 노드 전용이다.** 여러 노드가 각자
+InMemory 저장소로 같은 `deployment` 를 쓰면 janitor 가 서로의 샌드박스를 고아로 보고 지운다. 여러 노드를 두려면 모든 노드가
+함께 쓰는 영속 저장소를 붙인다.
 
-- AIMON 노드를 하나만 둔다
-- 노드마다 `deployment` 를 다르게 주고, 세션이 늘 같은 노드로 가게 라우팅한다
+- `SandboxWorkspaceStore` · `SessionOptionsStore` 를 구현하고, 레코드 본문은 `SandboxRecordCodec` 으로 한 컬럼에 둔다 — 필드를 손으로
+  옮기지 않는다([도메인 §4.5](../design/workspace-sandbox-domain.md))
+- testkit 의 세 스위트를 통과시킨다: `SandboxWorkspaceStoreContract`, `SessionOptionsStoreContract`, 그리고 여러 노드가 그 저장소를
+  함께 쓰며 경합하는 `MultiNodeStoreContract`
+- janitor 는 모든 노드에서 돌아도 안전하다. 하나로 줄이고 싶으면 `janitorGate(...)` 에 리더 선출을 연결한다
+  ([수명 §6.4](../design/workspace-sandbox-lifecycle.md))
+- 노드가 죽으면 그 노드가 쥔 셸은 `3 × activity-write-interval` 뒤 다른 노드가 인계한다([셸 §3.4](../design/workspace-sandbox-shell.md))
+
+영속 저장소가 없으면 AIMON 노드를 하나만 두거나, 노드마다 `deployment` 를 다르게 주고 세션이 늘 같은 노드로 가게 라우팅한다.
 
 ### 8.4 보안 체크리스트
 

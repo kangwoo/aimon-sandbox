@@ -61,6 +61,10 @@ SPI 마다 계약 스위트를 하나씩 둔다. 계약 스위트는 그 SPI 를
 - 돌려준 레코드와 `find` 가 같다. 시각은 밀리초 이상의 정밀도로 같다.
 - scan 필터와, 걸러진 레코드가 끼어 있는 페이징이 동작한다. owner · origin 필터는 페이지를 넘어 유지된다.
 - CLOSED 레코드(툼스톤 포함)는 보존되고 지울 수 있다.
+- **모든 필드가 왕복한다.** `SandboxTestRecords.everyField` — 모든 선택 필드가 기본값이 아닌 레코드 — 가 `createIfAbsent` 와 `update` 를
+  지나 그대로 읽힌다. 라이브러리가 필드를 더하면 이 레코드에도 더하므로, 필드를 손으로 옮기는 저장소는 빠뜨린 필드에서 실패한다.
+  `SandboxRecordCodec` 본문을 저장하는 저장소는 실패하지 않는다([도메인 §4.5](workspace-sandbox-domain.md)).
+- `findAll` 은 있는 레코드만, 중복 없이 돌려준다.
 
 version 규칙과 "돌려준 것이 저장된 것" 규칙의 정본은 [도메인 §4.2](workspace-sandbox-domain.md)다.
 
@@ -128,6 +132,9 @@ testkit 에만 있는 프로바이더다. 샌드박스 하나를 호스트의 �
 - 덮어쓰지 않는 쓰기와 이동은 원자적이다. 심볼릭 링크를 덮어쓰지 않고 옮기면 링크 자체가 옮겨진다.
 - `create` 는 `sandbox-key` 라벨로 멱등이다. `stat` 은 etag(SHA-256)를 돌려주므로 어떤 파일 시스템에서도 변경 감지 계약이
   성립한다.
+- `sharedVolumes(true)` 로 만들면 `SHARED_VOLUME` 을 광고한다. 볼륨은 호스트 디렉터리이고, 그것을 붙이는 샌드박스가 만들어질 때
+  마운트 경로로 옮겨 들어갔다가 destroy 때 돌아나온다 — 그래서 명령 · 출력 번역 · files API 가 보통 디렉터리로 본다(`/shared` 도
+  `/workspace` 처럼 번역한다). 한 볼륨은 한 샌드박스만 붙이고(RWO 처럼 두 번째 create 는 실패), `readOnly` 는 강제하지 않는다.
 
 호스트에 `flock` 이나 `rg` 가 없으면 이 프로바이더는 자기 `PATH` 에만 대역을 둔다. `rg` 대역은 검색하는 대신 "설치되지 않았다"
 고 말하고 크게 실패한다 — "결과 없음"(rg 의 종료 코드 1)으로 돌아오면 검색 테스트가 잘못 통과하기 때문이다. 대역은 seed 의
@@ -289,8 +296,16 @@ Docker 호스트의 컨테이너다.
 
 1. **한 JVM 안의 시뮬레이션.** 매니저 둘이 각자 다른 `nodeId` · 연결 캐시 · 노드 로컬 락을 갖고 한 `InMemory` 저장소(그리고
    한 세션 옵션 저장소 · 한 프로바이더)를 함께 쓴다. 경합 논리를 영속 저장소보다 먼저 검증하기 위해서다. 두 노드의 동시
-   `connect`, seed 도중 노드 종료, 두 노드의 동시 seed, 미전달 초기화의 노드 간 replay 가 여기서 돈다(§5.6, §5.8).
-2. **(계획 — 구현 단계 6)** 실제 프로세스 여럿과 JDBC 저장소로 같은 시나리오를 다시 돈다(§5.12).
+   `connect`, seed 도중 노드 종료, 두 노드의 동시 seed, 미전달 초기화의 노드 간 replay, 죽은 노드의 셸 락 인계가 여기서
+   돈다(§5.6, §5.8, `ShellLockTakeoverTest`).
+2. **호스트 저장소 위의 스위트.** testkit 의 `MultiNodeStoreContract` 는 노드 셋 — 각자 `WorkspaceSandbox` 어셈블리, 스케줄러, janitor —
+   이 호스트가 준 저장소 두 개와 로컬 프로바이더 하나를 함께 쓰며 스레드에서 동시에 경합한다. 확인하는 것: 한 세션의 동시 connect
+   가 샌드박스 하나를 쓴다, 한 노드가 만든 관리형 워크스페이스를 다른 노드로 쓴다, 모든 노드의 janitor 가 idle close 를 한 번 하고 LOST
+   를 한 번 확정하고 고아를 회수한다, 죽은 노드의 셸을 다른 노드가 인계한다([수명 §6.4](workspace-sandbox-lifecycle.md)). 호스트는
+   `createWorkspaceStore()` · `createSessionOptionsStore()` 를 구현해 자기 저장소로 돌리고, 노드마다 다른 클라이언트(커넥션 풀)를 주려면
+   `workspaceStoreForNode` · `sessionOptionsStoreForNode` 를, 연 자원을 닫으려면 `closeStores` 를 재정의한다. 셸 인계는 정해진 시간이
+   아니라 폴링으로 기다리므로 느린 CI 에서도 흔들리지 않는다. 이 저장소에서는 `InMemory` 와 코덱을 거치는 저장소가 이 스위트를 돈다.
+3. **(계획 — 구현 단계 6)** 실제 프로세스 여럿과 JDBC 저장소로 같은 시나리오를 다시 돈다(§5.12).
 
 ## 5. 필수 시나리오
 
@@ -480,7 +495,7 @@ Docker 호스트의 컨테이너다.
 | 시나리오 | 기대 | 규칙 |
 |---|---|---|
 | 노드 재시작 → 같은 세션의 다음 턴 (영속 저장소) | 같은 샌드박스, 같은 cwd | [도메인 §4.4](workspace-sandbox-domain.md) |
-| lease 가 옮겨 간 뒤 옛 노드의 명령이 아직 돎 → 새 노드의 `Bash` | "다른 노드의 명령에 쓰이고 있다" 에러. 옛 노드가 죽었으면 정리 후 실행 | [셸 §3](workspace-sandbox-shell.md) |
+| lease 가 옮겨 간 뒤 옛 노드의 명령이 아직 돎 → 새 노드의 `Bash` | "다른 노드의 명령에 쓰이고 있다" 에러. 옛 노드가 죽었으면 정리 후 실행 — 한 JVM 시뮬레이션과 `MultiNodeStoreContract` 로 이미 돈다(§4) | [셸 §3.4](workspace-sandbox-shell.md) |
 
 ### 5.13 worktree (계획 — 구현 단계 7)
 

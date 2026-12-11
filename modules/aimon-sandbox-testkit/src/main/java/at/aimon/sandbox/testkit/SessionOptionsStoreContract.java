@@ -316,4 +316,19 @@ public abstract class SessionOptionsStoreContract {
         assertThat(store.byWorkspace(A, Optional.empty(), 10).items()).isEmpty();
         assertThat(store.workspaces(Optional.empty(), 10).items()).containsExactly(B);
     }
+
+    @Test
+    void everyFieldReadsBackAsStored() {
+        final SessionSandboxOptions full = SandboxTestRecords.everyField(SessionId.of("s-every"));
+
+        final SessionSandboxOptions created = store.put(full, OptionalLong.empty());
+
+        assertThat(created.toBuilder().version(0).build()).isEqualTo(full.toBuilder().version(0).build());
+        assertThat(store.find(full.session())).contains(created);
+        final SessionSandboxOptions next = full.toBuilder().updatedAt(T0).build();
+        final SessionSandboxOptions updated = store.put(next, OptionalLong.of(created.version()));
+        assertThat(store.find(full.session())).contains(updated);
+        assertThat(updated.toBuilder().version(0).build()).as("every field survives an update too")
+                .isEqualTo(next.toBuilder().version(0).build());
+    }
 }

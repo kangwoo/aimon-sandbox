@@ -255,9 +255,12 @@ public final class OpenSandboxProvider implements SandboxProvider {
         if (!spec.volumes().isEmpty()) {
             final ArrayNode volumes = body.putArray("volumes");
             for (VolumeMount mount : spec.volumes()) {
-                volumes.addObject().put("name", mount.volume().name()).put("mountPath", mount.mountPath())
-                        .put("readOnly", mount.readOnly()).putObject("pvc").put("claimName", mount.volume().name())
-                        .put("createIfNotExists", true);
+                final ObjectNode pvc = volumes.addObject().put("name", mount.volume().name())
+                        .put("mountPath", mount.mountPath()).put("readOnly", mount.readOnly()).putObject("pvc")
+                        .put("claimName", mount.volume().name()).put("createIfNotExists", true);
+                config.volumeStorageClass().ifPresent(v -> pvc.put("storageClass", v));
+                config.volumeStorage().ifPresent(v -> pvc.put("storage", v));
+                config.volumeAccessMode().ifPresent(v -> pvc.putArray("accessModes").add(v.kubernetes()));
             }
         }
         if (!config.extensions().isEmpty()) {

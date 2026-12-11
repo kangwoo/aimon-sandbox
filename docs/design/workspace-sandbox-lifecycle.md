@@ -31,8 +31,8 @@ seed, idle 정책, 프로바이더 만료와 heartbeat, janitor 의 idle 집행�
 | 프로바이더 만료 | 마지막 활동에서 `terminateAfter` 가 지난 샌드박스 | §5 |
 | 오케스트레이터 도구의 `SandboxStop` **(계획 — 구현 단계 5)** | 호출자가 지정한 슬롯 | [바인딩 §7](workspace-sandbox-binding.md) |
 
-**(계획 — 구현 단계 5)** 공유 볼륨을 지우는 경로는 워크스페이스 close(§7.1)와 janitor 의 볼륨 조정(§6.3)뿐이다. 지금은
-`sharedAccess` 가 `none` 이 아닌 프로파일을 기동 시 거부하므로 공유 볼륨이 생기지 않는다.
+워크스페이스 볼륨을 지우는 경로는 파생 워크스페이스의 close(§7.1), 관리형 워크스페이스의 purge(§7.3), janitor 의 볼륨 조정(§6.3)
+뿐이다.
 
 ## 2. connect 와 프로비저닝
 
@@ -300,19 +300,18 @@ idle 은 `lastActivityAt` 으로 잰다. 도는 명령이 있는 동안은 heart
 **OpenSandbox 의 활동 기반 만료 연장(OSEP-0009)은 heartbeat 의 `extendExpiry` 를 대신하지 못한다.** 샌드박스마다 켜야 하고,
 서버 프록시나 K8s ingress 를 거친 요청만 활동으로 세기 때문이다.
 
-**(계획 — 구현 단계 5)** 공유 볼륨에는 프로바이더 만료가 없다. 볼륨의 최후 방어선은 janitor 의 볼륨 조정(§6.3)이고, 노드가 모두
+워크스페이스 볼륨에는 프로바이더 만료가 없다. 볼륨의 최후 방어선은 janitor 의 볼륨 조정(§6.3)이고, 노드가 모두
 멈추면 볼륨은 다음 기동까지 남는다. 볼륨은 비용이 작고 실행 중인 코드가 없으므로 이것을 받아들인다.
 
 ## 6. janitor
 
 `SandboxJanitor` 는 application 수명의 단일 루프다. 주기(`janitorInterval`)마다 idle 집행(§6.1)을 하고, 그 뒤에 샌드박스
-조정(§6.2)을 한다. 볼륨 조정(§6.3)은 계획이다. 노드 로컬의 `exec:` 셸 디렉터리 정리는 연결 캐시가 한다([셸 §10.3](workspace-sandbox-shell.md)).
+조정(§6.2)과 볼륨 조정(§6.3)을 한다. 노드 로컬의 `exec:` 셸 디렉터리 정리는 연결 캐시가 한다([셸 §10.3](workspace-sandbox-shell.md)).
 
 - **janitor 는 자기 스케줄러 스레드에서 돈다.** 주기 작업이 `Error` 를 던져도 다음 주기에 다시 돈다. 한 번의 실패가 idle 집행과
   조정을 영영 멈추지 않게 하기 위해서다. 기동 검사 뒤 어셈블리 조립이 실패하면 그때까지 시작한 스케줄러를 닫는다.
 - **항목마다 격리한다.** 한 워크스페이스의 실패는 로그로 남기고 루프는 계속된다. 다음 주기가 다시 읽은 상태에서 재시도한다.
-- **모든 노드에서 돌아도 된다. 리더 선출은 두지 않는다.** 모든 조치가 CAS 와 destroy 직전의 재확인으로 보호되고 프로바이더
-  호출은 멱등이기 때문이다. 선출 저장소가 하나 더 생기는 비용이 중복 `list` 호출보다 크다.
+- **모든 노드에서 돌아도 된다.** 계약과 그 검증은 §6.4 에 있다.
 - **`InMemory` 저장소는 한 노드 전용이다.** 여러 노드가 각자 `InMemory` 저장소로 같은 deployment 를 돌리면 각 janitor 가 다른
   노드의 샌드박스를 레코드 없는 고아로 보고 지운다. 이것은 감지할 수 없는 운영 계약이다([도메인 §4.4](workspace-sandbox-domain.md)).
 
@@ -399,16 +398,46 @@ INFO 로 남기고 샌드박스 id 는 남기지 않는다.
 운영자의 샌드박스 목록(`SandboxAdministration.sandboxes()`)은 같은 순서와 같은 판정(유예 전)을 쓰되 아무것도 지우지 않는다
 ([관리 §4.4](workspace-sandbox-management.md)).
 
-### 6.3 볼륨 조정 (계획 — 구현 단계 5)
+### 6.3 볼륨 조정
 
-`sharedVolumes().list` 로 자기 deployment 접두어의 볼륨([프로바이더 §5](workspace-sandbox-provider.md))을 찾아 레코드와 비교한다.
+`SHARED_VOLUME` 을 광고하는 프로바이더에서만 돈다(`VolumeReconciler`). 순서는 샌드박스 조정과 같다 — 저장소를 끝까지 scan 해 레코드가
+이름 붙인 볼륨(`sharedVolume` 과 `retainedVolumes`)을 모은 뒤, `sharedVolumes().list` 로 자기 deployment 접두어의 볼륨을 본다.
 
-| 레코드 | 볼륨 | 조치 |
-|---|---|---|
-| OPEN, 같은 incarnation | 있음 | 둔다 |
-| CLOSING · CLOSED, 같은 incarnation, `retainVolumeUntil` 이 미래 | 있음 | 둔다 |
-| OPEN, 다른 incarnation, 옛 incarnation 의 `retainVolumeUntil` 이 미래 | 있음 | 둔다. idle 자동 reopen 뒤에도 보존 기한을 지킨다 — 레코드가 옛 incarnation 과 그 기한을 `retainedVolumes` 로 들고 간다 |
-| 그 밖(CLOSED 이고 보존 기한이 지남 · 레코드 없음 · 다른 incarnation) | 있음, 마운트한 샌드박스 없음 | `orphanGrace` 뒤 삭제. `VolumeInUseException` 이면 다음 주기에 재시도 — K8s 에서는 파드 종료가 끝나야 PVC 가 풀린다 |
+| 볼륨 | 조치 |
+|---|---|
+| 자기 deployment 접두어가 아님 | 보지도 건드리지도 않는다 |
+| 어떤 레코드가 이름 붙임 | 둔다 |
+| 마운트 중(Docker: 그 볼륨을 쓰는 컨테이너가 있음, K8s: 끝나지 않은 파드가 씀 · `Terminating`) | 둔다 |
+| 이름 붙인 레코드가 없고 마운트되지 않음 | 이 노드가 처음 본 뒤 `orphanGrace` 가 지나면 삭제 |
+
+- **삭제 직전에 저장소를 다시 scan 한다.** 그 사이 이름이 붙은 볼륨은 지우지 않는다. 볼륨은 만들기 전에 레코드에 이름이 적히므로
+  (프로바이더 §5), 다시 읽은 scan 에 없는 볼륨은 어느 레코드의 것도 아니다.
+- **나이는 이 노드가 처음 본 시각으로 잰다.** 볼륨에는 믿을 만한 생성 시각이 없다. janitor 가 재시작하면 `orphanGrace` 를 한 번 더
+  기다린다.
+- 이것이 회수하는 것: close · purge 에서 `VolumeInUseException` 이나 오류로 남은 볼륨, purge 된 워크스페이스의 실패한 생성이 자동으로
+  만든 PVC, 재시작한 `InMemory` 저장소가 잊은 레코드의 볼륨.
+- `VolumeInUseException` 은 다음 주기에 다시 본다. 레코드 없는 볼륨을 지우면 볼륨 이름만 INFO 로 남긴다(이벤트는 워크스페이스가
+  있는 삭제만 낸다).
+
+### 6.4 여러 노드의 janitor
+
+**모든 노드에서 돌아도 안전하다. 리더 선출을 두지 않는다.** 모든 상태 전이가 레코드 CAS 이고, 판정은 CAS 안에서 새로 읽은 레코드로
+다시 하며, 프로바이더 호출(destroy · 볼륨 delete)은 멱등이기 때문이다. 그래서 여러 janitor 가 한 저장소를 함께 써도:
+
+- 한 슬롯의 idle terminate · 한 워크스페이스의 idle close · LOST 확정은 한 노드의 CAS 만 이긴다. `TERMINATED` · `WORKSPACE_CLOSED` ·
+  `LOST` 이벤트는 한 번 나온다.
+- ORPHAN · STALE 샌드박스와 이름 없는 볼륨은 여러 노드가 함께 destroy · delete 할 수 있다. 결과는 같다. 레코드 있는 destroy 의
+  `ORPHAN_DESTROYED` 이벤트는 두 번 나올 수 있다.
+- LOST 는 횟수가 아니라 `missingSince` 의 시각으로 확정하므로, 여러 노드의 관측이 한 주기에 쌓여도 빨라지지 않는다(§6.2).
+
+이 계약은 testkit 의 `MultiNodeStoreContract` 가 검증한다 — 노드 셋이 호스트의 저장소를 함께 쓰며 동시에 connect · idle close · LOST
+확정 · 고아 회수 · 셸 락 인계를 돈다([테스트 §4](workspace-sandbox-testing.md)). 영속 저장소는 이 스위트를 통과해야 멀티 노드
+배포를 받친다.
+
+**janitor 를 한 노드로 줄이려면** `WorkspaceSandbox.Builder.janitorGate(SandboxJanitor.Gate)` 를 준다. 예약된 주기마다 게이트에 묻고,
+`false` 거나 게이트가 던지면 그 주기를 건너뛴다. 호스트의 리더 선출이나 스케줄러 락(ShedLock 등)으로 답한다. 안전을 위한 장치가
+아니라 큰 배포에서 중복 `list` 를 줄이는 장치다. Spring 스타터에서는 `SandboxJanitor.Gate` 빈이나
+`aimon.sandbox.janitor.enabled=false` 다.
 
 ## 7. 워크스페이스 종료
 
@@ -425,8 +454,9 @@ janitor(§6.1)와 세션 삭제(§7.4)는 같은 절차를 가드를 붙여 내�
    TERMINATED 인 슬롯을 만날 수 있다)
 3. provider.list(workspace = h(id)) 가 빌 때까지 기다린다(최대 closeWait). 그 사이 목록에 남은 것도 destroy 한다
    (close 에 RUNNING CAS 를 진 creator 의 샌드박스처럼 어떤 레코드도 가리키지 않는 것). 넘기면 WARN 후 조정에 맡긴다
-4. (계획 — 구현 단계 5) 볼륨: 보존이면 retainVolumeUntil = now + retainFor 를 기록, 아니면 sharedVolumes.delete
-   (VolumeInUseException 이면 janitor 에 맡긴다)
+4. 볼륨: 파생 워크스페이스면 sharedVolumes.delete 하고 레코드에서 지운다(VolumeInUseException 이나 오류면 이름 없는 볼륨이
+   되어 janitor 의 볼륨 조정이 마친다). 관리형 워크스페이스는 볼륨을 그대로 둔다 — reopen 이 같은 볼륨을 다시 붙이고, purge 가
+   지운다. (계획 — 구현 단계 5) 파생 워크스페이스의 보존(retainVolumeUntil = now + retainFor)
 5. CAS: CLOSING → CLOSED(stateSince = now, closeCause 유지)
 1 다음의 모든 단계는 레코드가 여전히 같은 incarnation 의 CLOSING 일 때만 움직인다
 ```
@@ -459,7 +489,7 @@ reopen it" 으로 답한다. 결정론적 id(`ws:{sessionId}`) 때문에, 닫은
 **`closedRetention` 이 지나면 janitor 가 레코드를 지운다**(`delete(id, version)` — 버전으로 보호하므로 그 사이 들어온 reopen 을 지우지
 않는다). 그 뒤의 connect 는 새 incarnation 으로 새 워크스페이스를 만들고 **notice 를 붙이지 않는다.** 레코드가 사라진 id 는 처음 보는
 세션과 구별할 근거가 남지 않기 때문이다. 이것은 받아들이는 결정이다 — 툼스톤을 영원히 두면 레코드가 끝없이 쌓인다.
-**(계획 — 구현 단계 5)** 볼륨의 `retainFor` 는 `closedRetention` 이하여야 한다(기동 시 검사). 보존 기한이 더 길면 기한을 기억할 레코드가
+**(계획 — 구현 단계 5)** 파생 워크스페이스 볼륨의 `retainFor` 는 `closedRetention` 이하여야 한다(기동 시 검사). 보존 기한이 더 길면 기한을 기억할 레코드가
 먼저 사라진다.
 
 **idle close 의 레코드는 connect 를 막지 않는다.** `closeAfter` 로 닫힌 워크스페이스는 애플리케이션이 작업을 끝낸 것이 아니다. 하루
@@ -487,7 +517,8 @@ purge 절차:
 
 1. `MANAGED` 레코드만, CLOSED 일 때만 받는다(먼저 close 한다). 관리 권한이 필요하다.
 2. 읽은 version 으로 `delete` 한다. 그 사이 reopen 하면 CAS 가 지고 아무것도 바뀌지 않는다.
-3. `WORKSPACE_PURGED` 이벤트를 낸다.
+3. `WORKSPACE_PURGED` 이벤트를 낸다. 워크스페이스 볼륨이 있으면 지우고 `VOLUME_DELETED` 이벤트를 낸다(원인 `purge: {볼륨 이름}`).
+   마운트 중이거나 실패하면 레코드가 사라졌으므로 볼륨 조정(§6.3)이 마친다.
 4. `SessionOptionsStore.deleteByWorkspace(id)` 로 이 워크스페이스에 붙은 세션 옵션의 연결을 지운다. 이 두 번째 쓰기가 실패하면
    janitor 의 스윕이 마친다(§6.1). 관리형 id 는 다시 쓰지 않으므로 두 쓰기 사이에 다른 워크스페이스가 끼어들 수 없다.
 

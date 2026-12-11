@@ -437,6 +437,51 @@ OpenSandboxProvider provider = new OpenSandboxProvider(OpenSandboxProviderConfig
 - AIMON 을 클러스터 밖에서 돌리면 `endpoint` 를 그 경로(포트포워드 · 내부 로드밸런서)로 두고 `useServerProxy(true)`
 - `WorkspaceSandbox` 를 조립하는 나머지는 [aimon-core 와 연동하기](aimon-core-integration.md) 에 있다
 
+### 10.1 워크스페이스 볼륨 — 파일을 샌드박스보다 오래 두기
+
+프로파일의 `persistentRoot: true` 는 작업 트리 `/workspace/repo` 를 워크스페이스의 PVC 위에 둔다. 샌드박스가 `terminateAfter` 로 끝나도
+다음 샌드박스가 같은 작업 트리에서 시작한다([파일 시스템 §8.5](../design/workspace-sandbox-filesystem.md)). 서버에는 PVC 를 지우는
+API 가 없으므로 AIMON 이 K8s API 로 지운다.
+
+```java
+OpenSandboxProviderConfig.builder()
+        // ... §10 의 설정
+        .volumeClaim("standard-rwo", "10Gi", OpenSandboxProviderConfig.VolumeAccessMode.READ_WRITE_ONCE)
+        .volumeReclaimer(KubernetesVolumeReclaimer.inCluster("opensandbox"))   // 서버가 샌드박스를 만드는 namespace
+        .build();
+```
+
+AIMON 파드의 서비스 계정에 그 namespace 에 대한 권한을 준다 — 클러스터 전체 권한은 필요 없다.
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: { name: aimon-volume-reclaimer, namespace: opensandbox }
+rules:
+  - apiGroups: [""]
+    resources: [persistentvolumeclaims]
+    verbs: [get, list, delete]
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: { name: aimon-volume-reclaimer, namespace: opensandbox }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: aimon-volume-reclaimer }
+subjects:
+  - { kind: ServiceAccount, name: <aimon 서비스 계정>, namespace: <aimon namespace> }
+```
+
+- **RWO 와 RWX.** 워크스페이스에 슬롯이 하나면 `ReadWriteOnce` 로 충분하다. 한 번에 한 샌드박스만 볼륨을 붙이기 때문이다. 예외는
+  새 샌드박스의 파드가 옛 파드가 사라지기 전에 **다른 노드**에 뜨는 경우다 — RWO 볼륨은 붙지 못하고 생성이 60초 뒤 504 로 실패하며,
+  backoff 뒤 다시 시도한다. 이것이 잦거나 `sharedAccess` 로 여러 슬롯이 `/shared` 를 동시에 붙이면 `READ_WRITE_MANY` 와 RWX
+  StorageClass(NFS · CephFS · EFS 등)가 필요하다.
+- **볼륨이 지워지는 때.** 관리형 워크스페이스는 `purge` 때, 세션의 워크스페이스(`ws:…`)는 close 때 지운다. 그때 아직 마운트되어
+  있거나 실패하면 janitor 가 `orphanGrace` 뒤에 다시 지운다. 생성이 실패하며 남긴 PVC 도 같은 길로 회수된다
+  ([수명 §6.3](../design/workspace-sandbox-lifecycle.md)).
+- 손으로 볼 때: `kubectl -n opensandbox get pvc | grep '^aimon-'` — 이름은 `aimon-{deployment 해시}-{워크스페이스 해시}-{incarnation}` 이다.
+
 ---
 
 ## 11. 운영 메모
@@ -449,8 +494,9 @@ OpenSandboxProvider provider = new OpenSandboxProvider(OpenSandboxProviderConfig
 - 손으로 볼 때: `kubectl -n opensandbox get batchsandbox -l aimon.at/deployment=<deployment>`
 - **서버 업그레이드 · 재시작** 중에는 생성과 명령이 실패한다. 프로바이더는 멱등 호출(상태 · 목록 · 삭제 · 연장)만
   재시도하고, 프로비저닝 실패는 `failure-backoff` 로 다시 시도한다
-- **AIMON 노드는 아직 하나만 둔다.** 저장소가 InMemory 라 여러 노드가 같은 `deployment` 를 쓰면 서로의 샌드박스를 고아로
-  지운다([사용자 가이드 §8.3](user-guide.md#83-여러-노드))
+- **AIMON 노드를 여럿 두려면 영속 저장소가 필요하다.** 기본 InMemory 저장소로 여러 노드가 같은 `deployment` 를 쓰면 서로의
+  샌드박스를 고아로 지운다. 호스트의 저장소는 testkit 의 `MultiNodeStoreContract` 를 통과해야 한다
+  ([사용자 가이드 §8.3](user-guide.md#83-여러-노드), [수명 §6.4](../design/workspace-sandbox-lifecycle.md))
 - 실측에서 드러난 OpenSandbox 의 동작과 업스트림 이슈는 [`docs/design/workspace-sandbox-opensandbox.md`](../design/workspace-sandbox-opensandbox.md) §3 · §6,
   [`spike/opensandbox/upstream-issues.md`](../../spike/opensandbox/upstream-issues.md) 에 있다
 
