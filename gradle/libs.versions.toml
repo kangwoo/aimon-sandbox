@@ -53,7 +53,7 @@ testcontainers = "2.0.5"
 
 # The optional Spring Boot starter compiles against aimon-core's own Spring Boot baseline (aimon-core's catalog pins
 # the same 4.1 line), so a host that runs both starters has one Spring Boot on its classpath.
-spring-boot = "4.1.2"
+spring-boot = "4.2.0"
 
 checkstyle = "10.12.5"
 spotless = "8.10.3"
