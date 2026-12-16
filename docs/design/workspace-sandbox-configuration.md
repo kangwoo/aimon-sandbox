@@ -117,19 +117,11 @@ OpenSandbox 설정은 프로바이더 모듈이 소유한다. `aimon-sandbox` �
 | `entrypoint` | `tail -f /dev/null` |
 | `defaultResources` | cpu `1` · memory `1Gi` — 프로파일이 자원을 주지 않을 때 보낸다 |
 
-### 2.3 속성 키 — Spring Boot 스타터
+### 2.3 속성 키 (제안)
 
-선택 모듈 `aimon-sandbox-spring-boot-starter` 가 `aimon.sandbox.*` 를 빌더로 옮긴다. 각 빌더 메서드가 그 키에 대응한다
-(`provision-timeout` → `provisionTimeout(...)`). 적지 않은 키는 라이브러리 기본값을 그대로 둔다 — 스타터는 자기 기본값을 두지 않는다.
-스타터가 하는 일과 빈 배선은 [aimon-core 와 연동하기](../guide/aimon-core-integration.md) §2.3 에 있다.
-
-- 배포 설정은 `aimon.sandbox.*`(`admission.max-running-per-tenant`, `quota.*` 는 묶음), 프로파일은 `aimon.sandbox.profiles.{이름}.*`
-  (`cpu` · `memory` · `disk` · `pids` 가 `resources` 가 된다), OpenSandbox 는 `aimon.sandbox.opensandbox.*`, 볼륨은
-  `aimon.sandbox.opensandbox.volume.*`(`storage-class` · `storage` · `access-mode` · `reclaimer: kubernetes|docker` · `namespace` ·
-  `docker-endpoint`)다.
-- 코드를 갖는 것 — 자격 증명 정의와 비밀 `Supplier`, 직접 만든 `VolumeReclaimer` — 는 `OpenSandboxConfigCustomizer` 빈으로 준다.
-  `WorkspaceSandbox.Builder` 의 나머지는 `WorkspaceSandboxCustomizer` 빈이다.
-- `seed` 는 바인딩하지 않는다. 아직 기동 시 거부되는 필드이기 때문이다.
+이 저장소에는 Spring 속성 바인딩이 없다. 아래 YAML 키는 Spring 스타터가 생기면 쓸 **제안된 이름**이고, 각 빌더 메서드가 그 키에
+대응한다(`provision-timeout` → `provisionTimeout(...)`). 지금 Spring 에서 쓰려면 호스트가 `@ConfigurationProperties` 로 받아 빌더에
+옮긴다([aimon-core 와 연동하기](../guide/aimon-core-integration.md)). 스타터는 §6 의 열린 질문이다.
 
 ```yaml
 aimon:
@@ -321,6 +313,9 @@ execd 는 이미지에 넣지 않는다. OpenSandbox 가 주입한다 — Docker
 
 ## 6. 열린 질문
 
+- **Spring 스타터와 속성 바인딩.** 이 저장소에는 `aimon.sandbox.*` 속성 바인딩이 없다(§2.3). `OpenSandboxProviderConfig` 는
+  `apiKey` 와 자격 증명 비밀을 `Supplier` 로, `volumeReclaimer` 를 인스턴스로 받는다. 스타터가 생기면 속성을 빌더로 옮기는 방법 —
+  비밀의 출처, 빈 이름 — 을 그때 정한다
 - **워크스페이스 단위 seed 매개변수** *(구현 단계 6 의 영속 저장소 스키마를 굳히기 전에 닫는다)* — `seed`(원격 · ref · 자격 증명
   이름)는 프로파일에만 있다. 그래서 저장소나 브랜치가 티켓마다 다르면 프로파일을 저장소 수만큼 만들어야 하고, 테넌트마다 다른
   자격 증명을 쓸 방법이 없다. 병렬 해법 탐색(구현 단계 8)도 모든 실험 슬롯이 같은 기준 커밋에서 출발해야 하는데 `SandboxStart`

@@ -6,6 +6,18 @@ behaviour; each such release lists what to change under "Upgrading".
 
 ## [Unreleased]
 
+### Removed
+
+- **`aimon-sandbox-spring-boot-starter`**, added in 0.1.2. Nothing used it, and its property binding had to mirror every
+  builder method and track aimon-core's Spring Boot line. A Spring host wires the sandbox with one configuration class
+  ([guide](docs/guide/aimon-core-integration.md) §2.3); the `aimon.sandbox.*` keys in
+  [configuration](docs/design/workspace-sandbox-configuration.md) §2.3 are again proposed names.
+
+### Upgrading
+
+- **A host on the starter** replaces it with the configuration class in the guide §2.3, binding its settings with its
+  own `@ConfigurationProperties`.
+
 ## [0.1.2] - 2026-12-11
 
 Requires **aimon-core 0.3.4** and **OpenSandbox 1.2.0**, and Java 17 — unchanged from 0.1.1. Read "Upgrading" below:
