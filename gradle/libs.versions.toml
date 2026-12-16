@@ -45,7 +45,7 @@ jackson = "2.22.4"
 
 junit = "6.1.3"
 assertj = "3.27.7"
-mockito = "5.24.0"
+mockito = "5.25.0"
 
 # The docker test tier of aimon-sandbox-opensandbox starts an OpenSandbox server per run (docs/design/workspace-sandbox.md
 # §16). 2.x is the line that speaks to Docker Engine 29's minimum API version.
