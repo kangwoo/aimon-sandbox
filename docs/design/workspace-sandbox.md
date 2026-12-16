@@ -386,7 +386,7 @@ OpenSandboxProvider  ──>  OpenSandbox API (/command)  ──>  execd in sand
 마운트, 볼륨 조정, 내장 `VolumeReclaimer` — [파일 시스템 §8.5](workspace-sandbox-filesystem.md)), 죽은 노드의 셸 락 인계
 ([셸 §3.4](workspace-sandbox-shell.md)), 여러 노드가 한 저장소를 쓰는 testkit 스위트([테스트 §4](workspace-sandbox-testing.md)),
 레코드 코덱([도메인 §4.5](workspace-sandbox-domain.md)), 요청 속성으로 정하는 테넌트([바인딩 §4](workspace-sandbox-binding.md)),
-프로파일 재적재([설정 §3.3](workspace-sandbox-configuration.md)), Spring Boot 스타터([설정 §2.3](workspace-sandbox-configuration.md)). 요구 버전은 aimon-core 0.3.4(§6.3), OpenSandbox 1.2.0
+프로파일 재적재([설정 §3.3](workspace-sandbox-configuration.md)). 요구 버전은 aimon-core 0.3.4(§6.3), OpenSandbox 1.2.0
 ([OpenSandbox §1](workspace-sandbox-opensandbox.md)), Java 17 이다. 각 항목의 설계는 표의 문서가 `(계획 — 구현 단계 N)` 표지 아래
 갖는다.
 
