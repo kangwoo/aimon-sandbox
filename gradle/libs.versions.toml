@@ -33,7 +33,7 @@
 # Until it was released the pin was `0.3.4-SNAPSHOT`, resolved from Central's snapshot repository through a filtered
 # block in build.gradle.kts; both left together.
 [versions]
-aimon-core = "0.3.4"
+aimon-core = "0.3.5"
 
 lombok = "1.18.48"
 
